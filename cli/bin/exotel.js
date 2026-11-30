@@ -16,8 +16,6 @@ const { EXIT, CliError, setJson, isJson, out, info, interactive, ask, confirm: c
 const BOOLEAN_FLAGS = new Set(['quiet', 
   'json', 'yes', 'y', 'dry-run', 'force', 'project', 'help', 'h', 'version', 'no-verify', 'wait', 'reveal', 'keep-agents',
   'record', 'no-wait', 'no-skills', 'no-mcp', 'show', 'sms', 'amd', 'async-amd', 'no-record', 'key-stdin', 'offline', 'list', 'refresh', 'ai', 'details', 'absorb-dtmf', 'password-stdin', 'api-token-stdin',
-  // Memory switches: --replace-existing=false must not overwrite webhooks, --settled=false must not mark a payment cleared.
-  'replace-existing', 'settled', 'keep-greeting', 'agents-only',
 ]);
 
 function parseArgs(argv) {
@@ -137,7 +135,7 @@ function cmdLogout(flags = {}) {
   if (c && c.source !== 'env') {
     const a = c.auth;
     const pair = creds.apiKeyPair(a);
-    secrets.push(a.token, JSON.stringify(a), pair.apiKey, pair.apiToken, a.voicebot_api_token, a.calls_api_token, a.cqa_api_key, a.memory_api_key);
+    secrets.push(a.token, JSON.stringify(a), pair.apiKey, pair.apiToken, a.voicebot_api_token, a.calls_api_token, a.cqa_api_key);
   }
   const changed = flags['keep-agents'] ? [] : clients.uninstall({ secrets: secrets.filter(Boolean) });
   const removed = creds.remove();
@@ -378,26 +376,13 @@ async function placeAndMaybeWait(tool, args, flags, statusTool, { label = 'call'
   }
   if (!flags.wait) {
     out(result, () => `✔ Exotel accepted the call. CallSid: ${callSid}\nYour phone should ring in a few seconds.\nFollow it: exotel calls get --call-sid ${callSid}   (or add --wait next time to watch it live)`);
-    return result;   // callers need the callSid (e.g. the --reason reminder), so return the result, not out()'s undefined
+    return result;   // callers get the result (with callSid) back, not out()'s undefined
   }
   progress.info(`✔ Exotel accepted the call (CallSid ${callSid}). Your phone should ring in a few seconds; answer it.`);
   result.final = await waitForCall(callSid, statusTool, flags);
   if (result.final.status !== 'completed') process.exitCode = EXIT.ERROR;
   out(result, () => progress.summary({ status: result.final.status, callSid, next: progress.nextSteps(result.final.status, callSid, { voicebot }) }));
   return result;
-}
-
-/** Runs exotel_voicebot_call_result to close the call's reason note. Returns null when done (or nothing to do), else why not. */
-async function closeReasonNote(callSid, flags, run = runTool) {
-  let r;
-  try {
-    r = await run('exotel_voicebot_call_result', { callSid }, { ...flags, 'dry-run': false }, { quiet: true });
-  } catch (e) {
-    return e.message || String(e);
-  }
-  if (!r || !r.ok) return (r && (typeof r.text === 'string' ? r.text : JSON.stringify(r.data))) || 'no reply';
-  const reasonState = r.data && r.data.outboundReason;
-  return typeof reasonState === 'string' && reasonState.startsWith('not marked done') ? reasonState : null;
 }
 
 async function listBots(flags) {
@@ -441,9 +426,7 @@ async function cmdCall(numberArg, flags) {
 }
 
 async function cmdVoicebot(sub, flags, rest = []) {
-  if (sub === 'memory') return require('../lib/memory').voicebot(rest[0], flags);
-  if (sub === 'prompt') return require('../lib/memory').prompt(flags);
-  if (sub === 'result') return require('../lib/memory').result(flags);
+  if (sub === 'prompt') return require('../lib/voicebot').prompt(flags);
   if (sub === 'list') {
     const res = await runTool('exotel_voicebot_list_all', { status: flags.status || '', limit: String(flags.limit || 50), offset: String(flags.offset || 0) }, flags, { quiet: true, spinText: 'Loading your VoiceBots…' });
     const ui = require('../lib/ui');
@@ -463,28 +446,13 @@ async function cmdVoicebot(sub, flags, rest = []) {
     flags.to = await guided.to(flags);
     const callerId = await guided.callerId(flags);
     if (flags.wait === undefined && !flags['no-wait'] && interactive()) flags.wait = true;
-    // --reason: the bot knows it placed this call and opens with the reason (saved as a Memory note, closed after the call).
-    const reason = flags.reason && flags.reason !== true ? String(flags.reason).trim() : '';
-    const res = await placeAndMaybeWait(reason ? 'exotel_voicebot_call_customer' : 'exotel_voicebot_place_call', reason
-      ? { toNumber: flags.to, voiceBotId: flags.bot, callerId, reason, record: !!flags.record }
-      : { toNumber: flags.to, voiceBotId: flags.bot, callerId, customField: '', record: !!flags.record, statusCallback: '' }, flags, 'exotel_voicebot_call_status', {
+    return placeAndMaybeWait('exotel_voicebot_place_call',
+      { toNumber: flags.to, voiceBotId: flags.bot, callerId, customField: '', record: !!flags.record, statusCallback: '' }, flags, 'exotel_voicebot_call_status', {
       label: `a VoiceBot call to ${flags.to} from ${callerId}`,
       voicebot: true,
-      confirmText: `Call ${flags.to} from ${callerId} with VoiceBot ${flags._botName || flags.bot}${flags.record ? ', recorded' : ''}${reason ? `\n  The bot opens with: "${reason}"` : ''}`
+      confirmText: `Call ${flags.to} from ${callerId} with VoiceBot ${flags._botName || flags.bot}${flags.record ? ', recorded' : ''}`
         + (flags['caller-id'] ? '' : `\n  (caller ID ${callerId} is your saved default; use --caller-id <your ExoPhone> or: exotel config set caller-id <ExoPhone>)`),
     });
-    if (reason && res && res.callSid) {
-      // Mark the reason note done so later incoming calls are not treated as this outbound call.
-      const retry = `exotel voicebot result --call-sid ${res.callSid}`;
-      if (flags.wait) {
-        const problem = await closeReasonNote(res.callSid, flags);
-        if (problem) {
-          process.exitCode = EXIT.ERROR;
-          info(`✘ The call ended, but its reason note was not marked done (${problem}).\n  Later incoming calls may be treated as this call until it is. Retry: ${retry}`);
-        }
-      } else info(`When the call ends, run: ${retry}   (marks the reason done, so later incoming calls are not treated as this one)`);
-    }
-    return res;
   }
   const vb = require('../lib/voicebot');
   if (sub === 'create') return vb.create(flags);
@@ -570,13 +538,7 @@ SIP TRUNKING (Dynamic SIP trunks)
 AI VOICE  → exotel voice-ai --help
   exotel voice-ai connect --to <E.164> --stream-url wss://…   $   call a number, connect it to YOUR bot (Connect Voice AI)
   exotel voice-ai connect --to <E.164> --app-id <app_id>        $   …or to an App Bazaar flow with a Voicebot applet
-  exotel voicebot create | call | result | prompt | attach | debug   Exotel-hosted VoiceBots → exotel voicebot --help
-
-MEMORY (remember every contact across calls and chats, any bot)  → exotel memory --help
-  exotel memory login                         add your Memory API key (cm_…) and Memory account SID
-  exotel voicebot memory on|off --bot-id <id>  ~  give a VoiceBot memory: each call loads and saves it
-  exotel memory get --phone <number>          what Memory knows about a contact
-  exotel memory note | event | save | search  push CRM facts (instant), save calls from any bot, find contacts
+  exotel voicebot create | call | transcript | prompt | attach | debug   Exotel-hosted VoiceBots → exotel voicebot --help
 
 VOICE-AI PLATFORMS (already connected to Exotel)  → exotel integrate --help
   exotel integrate elevenlabs|bolna status | setup | call --agent <id> --to <E.164> [--wait] | result --id <id>
@@ -597,7 +559,7 @@ EVERYTHING ELSE
   exotel api <GET|POST|PUT|DELETE> </path/with/{sid}> [--host api|cpaas] [--query …] [--data '{json}'] [--form …]
   exotel mcp tools [--filter text] | mcp tool <name> | mcp call <tool> key=value…   (VoiceBot, SMS, WhatsApp, CQA, AI Assist…)
   exotel mcp install | config | clients   connect agents; they run "exotel mcp proxy", so their configs hold no token
-                                        --toolsets voicebot,memory gives the agent only those tools (faster)
+                                        --toolsets voicebot,calls gives the agent only those tools (faster)
   exotel skill list | install
 
   $ = billed or rings a real phone   ~ = changes live routing   ! = cannot be undone
@@ -627,7 +589,7 @@ const SUBHELP = {
   voiceai: platform.USAGE.VOICE_AI_USAGE,
 };
 
-const COMMANDS = ['init', 'login', 'logout', 'whoami', 'doctor', 'config', 'call', 'balance', 'numbers', 'calls', 'campaigns', 'voicebot', 'memory', 'voice-ai',
+const COMMANDS = ['init', 'login', 'logout', 'whoami', 'doctor', 'config', 'call', 'balance', 'numbers', 'calls', 'campaigns', 'voicebot', 'voice-ai',
   'integrate', 'leg', 'bridge', 'events', 'exoml', 'applet', 'trunk', 'api', 'mcp', 'skill', 'ask', 'explain', 'docs', 'completion', 'help'];
 
 const HOME = () => {
@@ -705,7 +667,6 @@ async function main(argv) {
       throw new CliError('"exotel agentstream call" is now "exotel voice-ai connect" (Connect Voice AI API). Run: exotel voice-ai --help', EXIT.USAGE);
     case 'api': return platform.api([sub, ...rest], flags);
     case 'voicebot': return cmdVoicebot(sub, flags, rest);
-    case 'memory': return require('../lib/memory').cmd(sub, flags);
     case 'integrate': return require('../lib/integrations').run(sub, rest[0], flags);
     case 'ask': return require('../lib/ask').ask([sub, ...rest].filter(Boolean).join(' '), flags);
     case 'explain': {
@@ -766,4 +727,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { parseArgs, shapeArgs, parseToolArgs, findCallSid, findStatus, closeReasonNote, main };
+module.exports = { parseArgs, shapeArgs, parseToolArgs, findCallSid, findStatus, main };

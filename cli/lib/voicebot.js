@@ -1,5 +1,5 @@
 'use strict';
-// Exotel-hosted VoiceBot workflow: create → call → result → attach a number → debug.
+// Exotel-hosted VoiceBot workflow: create → call → transcript → prompt → attach a number → debug.
 // Uses the Exotel MCP server for bot creation/calls and the VoiceBot / CPaaS REST APIs for lookups,
 // so every step works against the live platform today.
 const creds = require('./credentials');
@@ -12,12 +12,10 @@ const USAGE = `Exotel-hosted VoiceBot, end to end:
   exotel voicebot create --prompt "<what the bot does, its greeting, language, rules>" [--wait]
   exotel voicebot list
   exotel voicebot attach --number <ExoPhone E.164> --app-id <app_id>     inbound: route the number to the bot's flow
-  exotel voicebot call --bot-id <id> --to <E.164> [--caller-id <your ExoPhone>] [--reason "…"] [--wait]   $
+  exotel voicebot call --bot-id <id> --to <E.164> [--caller-id <your ExoPhone>] [--wait]   $
   exotel voicebot transcript --call-sid <CallSid>   (or --session <uuid>)
   exotel voicebot debug --call-sid <CallSid>         why a call failed or went wrong
-  exotel voicebot prompt --bot-id <id> --file prompt.txt   replace the bot's prompt everywhere it lives
-  exotel voicebot result --call-sid <CallSid>        transcript + what Memory learned, in one step
-  exotel voicebot memory on|off --bot-id <id>        give the bot Exotel Memory in one step: callers are remembered across calls`;
+  exotel voicebot prompt --bot-id <id> --file prompt.txt   replace the bot's prompt everywhere it lives`;
 
 const auth = requireAuth;
 
@@ -69,7 +67,7 @@ async function create(flags) {
   if (!/completed|success|done/.test(status)) throw new CliError(`Bot not ready after ${flags.timeout || 240}s; check later with \`exotel voicebot list\`.`, EXIT.ERROR, { generationId });
   const botId = findKey(last, ['bot_id', 'voicebot_id', 'botId', 'voiceBotId']);
   out({ ok: true, generationId, botId: botId || null, status, response: last },
-    () => `✔ VoiceBot ready.${botId ? ` Bot ID: ${botId}` : ''}\nNext: exotel voicebot call --bot-id ${botId || '<id from exotel voicebot list>'} --to <number>   then: exotel voicebot result --call-sid <CallSid>`);
+    () => `✔ VoiceBot ready.${botId ? ` Bot ID: ${botId}` : ''}\nNext: exotel voicebot call --bot-id ${botId || '<id from exotel voicebot list>'} --to <number>   then: exotel voicebot transcript --call-sid <CallSid>`);
 }
 
 // ------------------------------------------------------------------ attach a number (inbound)
@@ -232,4 +230,27 @@ async function debug(flags) {
   ].filter(Boolean).join('\n'));
 }
 
-module.exports = { USAGE, create, attach, transcript, debug, findConversation, getTranscript, listAllNumbers, normalize };
+/** `exotel voicebot prompt --bot-id <id> --file prompt.txt`: replaces the prompt in every place it lives and publishes it (one MCP call). */
+async function prompt(flags) {
+  const { need, opt } = require('./core');
+  const bot = need(flags, 'bot', /^[A-Za-z0-9-]{8,64}$/, 'the VoiceBot ID');
+  const text = flags.file && flags.file !== true
+    ? require('fs').readFileSync(String(flags.file), 'utf8')
+    : need(flags, 'text', /^[\s\S]{20,50000}$/, 'the new prompt, 20 to 50,000 characters');
+  const tool = 'exotel_voicebot_assistant_update_prompt';
+  const args = { assistantId: bot, newInstruction: text, versionDescription: opt(flags, 'note') || 'Prompt updated with exotel voicebot prompt' };
+  const summary = `Replace the prompt of VoiceBot ${bot} (${text.length} characters) and publish it`;
+  if (flags['dry-run']) return out({ dryRun: true, kind: 'write', summary, tool, arguments: args }, () => `Dry run (write): ${summary}\n${tool} ${JSON.stringify(args)}`);
+  const a = requireAuth();
+  await confirm('write', summary, flags);
+  const res = unwrapResult(await require('./ui').spin(summary, new McpClient(a).callTool(tool, args, { approved: true })));
+  if (!res.ok) {
+    process.exitCode = EXIT.ERROR;
+    return out({ ok: false, error: res.text }, () => `✘ ${res.text}`);
+  }
+  const d = res.data && typeof res.data === 'object' ? res.data : {};
+  return out({ ok: true, ...(Object.keys(d).length ? d : { text: res.text }) },
+    () => `✔ Prompt published${d.version ? ` as ${d.version}` : ''}${d.promptLocations ? ` (${d.promptLocations} places)` : ''}.`);
+}
+
+module.exports = { USAGE, create, attach, transcript, debug, prompt, findConversation, getTranscript, listAllNumbers, normalize };

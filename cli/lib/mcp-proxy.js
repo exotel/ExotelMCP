@@ -42,7 +42,7 @@ async function run(flags = {}) {
     process.stderr.write(`exotel mcp proxy: ${NOT_LOGGED_IN}\n`);
     process.exit(4);
   }
-  // --toolsets voicebot,memory (or EXOTEL_MCP_TOOLSETS): the agent sees only those tool groups, so it picks faster.
+  // --toolsets voicebot,calls (or EXOTEL_MCP_TOOLSETS): the agent sees only those tool groups, so it picks faster.
   const ts = require('./clients').normToolsets(flags.toolsets || process.env.EXOTEL_MCP_TOOLSETS);
   const base = require('./mcp').serverUrl();
   const currentClient = makeClientSource(creds, McpClient, ts ? { url: `${base}${base.includes('?') ? '&' : '?'}toolsets=${ts}` } : {});
