@@ -7,6 +7,7 @@ Then give Exotel this event URL (behind HTTPS):  https://<your-host>/exotel/even
 If Exotel support configured Basic auth for your endpoint, set EXOTEL_EVENTS_USER / EXOTEL_EVENTS_PASS instead.
 """
 import base64, hmac, json, os, re, sys, threading, urllib.request
+from xml.sax.saxutils import escape as xml_escape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 PORT = int(os.environ.get("PORT", "8080"))
@@ -23,6 +24,10 @@ if not TOKEN and not BASIC_USER and os.environ.get("ALLOW_UNAUTHENTICATED") != "
     sys.exit("Set EXOTEL_EVENTS_TOKEN (secret in the event URL) or EXOTEL_EVENTS_USER/PASS. Anyone could post fake call events otherwise.")
 if bool(BASIC_USER) != bool(BASIC_PASS):
     sys.exit("Basic auth needs both EXOTEL_EVENTS_USER and EXOTEL_EVENTS_PASS. Set both, or neither.")
+# Same rule as the MCP's Connect Voice AI tool: wss:// with no spaces, quotes or angle brackets.
+BOT_WSS = os.environ.get("BOT_WSS", "")
+if BOT_WSS and not re.fullmatch(r"wss://[^\s\"'<>]+", BOT_WSS):
+    sys.exit("BOT_WSS must be a wss:// URL with no spaces, quotes or < >.")
 
 
 def authorized(handler):
@@ -53,8 +58,8 @@ def handle(event):
         leg_action(leg, "<Flow><Answer/></Flow>", "answer")
     elif name == "leg_answered":  # act only after answer; actions sent while ringing are lost
         leg_action(leg, "<Flow><Say>Hello from your Exotel event endpoint.</Say></Flow>", "greeting")
-        if os.environ.get("BOT_WSS"):
-            url = os.environ["BOT_WSS"].replace("&", "&amp;")
+        if BOT_WSS:
+            url = xml_escape(BOT_WSS, {'"': "&quot;", "'": "&apos;"})
             leg_action(leg, f'<Flow><StartStream streamType="bidirectional" streamUrl="{url}"/></Flow>', "stream")
     elif name in ("leg_terminated", "leg_failed_to_create"):
         print("call ended", leg, data.get("terminal_status"))
