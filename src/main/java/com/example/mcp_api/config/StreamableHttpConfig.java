@@ -46,6 +46,9 @@ public class StreamableHttpConfig {
     private com.example.mcp_api.service.VoiceBotAdminTools voiceBotAdminTools;
 
     @Autowired
+    private com.example.mcp_api.service.VoiceBotBuilderTools voiceBotBuilderTools;
+
+    @Autowired
     private com.example.mcp_api.service.setup.SetupTools setupTools;
 
     @Autowired
@@ -54,11 +57,18 @@ public class StreamableHttpConfig {
     @Autowired
     private com.example.mcp_api.service.EngageService engageService;
 
+    /** Not in {@link #toolServices()} while AIA-629 is open (MSG-2809). */
     @Autowired
     private com.example.mcp_api.service.AiAssistService aiAssistService;
 
     @Autowired
     private com.example.mcp_api.service.WhatsAppService whatsAppService;
+
+    @Autowired
+    private com.example.mcp_api.service.VoiceBotGuideTools voiceBotGuideTools;
+
+    @Autowired
+    private com.example.mcp_api.docs.McpDocsRegistry docsRegistry;
 
     @Autowired
     private ObjectMapper objectMapper;
@@ -182,6 +192,7 @@ public class StreamableHttpConfig {
         
         Map<String, Object> result = Map.of(
             "protocolVersion", "2025-06-18",
+            "instructions", SERVER_INSTRUCTIONS,
             "capabilities", capabilities,
             "serverInfo", Map.of(
                 "name", "exotelmcp-server",
@@ -195,6 +206,18 @@ public class StreamableHttpConfig {
             "id", id,
             "result", result
         );
+    }
+
+    /**
+     * The services whose @Tool methods are listed by tools/list and run by tools/call. Both read this one list.
+     *
+     * AI Assist (aiAssistService) is switched off until AIA-629 is fixed: its bearer-token cache ignores the
+     * client secret, so one caller could reuse another tenant's token (MSG-2809, SL-3868). The AIA-629 fix
+     * adds aiAssistService back here, in the same PR.
+     */
+    private Object[] toolServices() {
+        return new Object[] {exotelService, quickAudioService, cqaService, voiceBotService, voiceBotAdminTools,
+                voiceBotBuilderTools, setupTools, voiceBotToolsService, engageService, whatsAppService, voiceBotGuideTools};
     }
 
     /**
@@ -245,17 +268,14 @@ public class StreamableHttpConfig {
         List<Map<String, Object>> tools = new ArrayList<>();
         java.util.Set<String> toolsets = requestedToolsets();
         
-        // Scan services for @Tool annotated methods
-        Object[] services = {exotelService, quickAudioService, cqaService, voiceBotService, voiceBotAdminTools, setupTools, voiceBotToolsService, engageService, aiAssistService, whatsAppService};
-        
-        for (Object service : services) {
+        for (Object service : toolServices()) {
             Method[] methods = service.getClass().getDeclaredMethods();
             for (Method method : methods) {
                 Tool toolAnnotation = method.getAnnotation(Tool.class);
                 if (toolAnnotation != null && inToolsets(toolAnnotation.name(), toolsets)) {
                     Map<String, Object> toolInfo = new HashMap<>();
                     toolInfo.put("name", toolAnnotation.name());
-                    toolInfo.put("description", toolAnnotation.description());
+                    toolInfo.put("description", withGuidePointer(toolAnnotation.name(), toolAnnotation.description()));
                     
                     // Generate input schema based on method parameters
                     Map<String, Object> inputSchema = new HashMap<>();
@@ -335,10 +355,7 @@ public class StreamableHttpConfig {
             Object toolResult = null;
             boolean isError = false;
             
-            // Search for the tool method in active services
-            Object[] services = {exotelService, quickAudioService, cqaService, voiceBotService, voiceBotAdminTools, setupTools, voiceBotToolsService, engageService, aiAssistService, whatsAppService};
-            
-            for (Object service : services) {
+            for (Object service : toolServices()) {
                 Method[] methods = service.getClass().getDeclaredMethods();
                 for (Method method : methods) {
                     Tool toolAnnotation = method.getAnnotation(Tool.class);
@@ -394,6 +411,8 @@ public class StreamableHttpConfig {
                                 } else {
                                     methodArgs[i] = new java.util.HashMap<>();
                                 }
+                            } else if (param.getType() == String.class && !(argValue instanceof String)) {
+                                methodArgs[i] = asStringArg(argValue, objectMapper);
                             } else {
                                 methodArgs[i] = argValue;
                             }
@@ -409,6 +428,8 @@ public class StreamableHttpConfig {
             
             if (toolResult == null) {
                 toolResult = "Unknown tool: " + toolName;
+                isError = true;
+            } else if (isFailureResult(toolName, toolResult.toString())) {
                 isError = true;
             }
             
@@ -566,32 +587,12 @@ public class StreamableHttpConfig {
         
         // ========== QUICK AUDIO PROMPTS ==========
         
-        // 11. Quick Play Audio Prompt
-        prompts.add(createPrompt(
-            "quick_play_audio",
-            "Quick Play Audio",
-            "🎵 Play any audio URL instantly in your browser with one click",
-            List.of(
-                createArgument("audio_url", "The URL of the audio file to play (e.g., https://example.com/audio.mp3)", true)
-            )
-        ));
-        
         // 12. Open Audio Player Prompt
         prompts.add(createPrompt(
             "open_audio_player",
             "Open Audio Player",
             "🎛️ Open the web-based audio player interface for manual audio control",
             List.of()
-        ));
-        
-        // 13. Quick Download Audio Prompt
-        prompts.add(createPrompt(
-            "download_audio",
-            "Download Audio File",
-            "💾 Get a direct download link for any audio URL",
-            List.of(
-                createArgument("audio_url", "The URL of the audio file to download", true)
-            )
         ));
         
         // 14. Communication Workflow Prompt
@@ -966,28 +967,12 @@ public class StreamableHttpConfig {
                 
             // ========== QUICK AUDIO PROMPTS ==========
             
-            case "quick_play_audio":
-                return createPromptResponse(
-                    "quick_play_audio",
-                    "🎵 Play any audio URL instantly in your browser with one click",
-                    "Please play this audio: {{audio_url}}",
-                    "🎵 I'll create a direct playback link for {{audio_url}} using the quickPlayAudio tool. You'll get a clickable link to play the audio instantly in your browser!"
-                );
-                
             case "open_audio_player":
                 return createPromptResponse(
                     "open_audio_player",
                     "🎛️ Open the web-based audio player interface for manual audio control",
                     "Please open the audio player interface",
                     "🎛️ I'll provide you with a link to the web-based audio player using the openAudioPlayer tool. You can use it to play any audio file or URL with full controls!"
-                );
-                
-            case "download_audio":
-                return createPromptResponse(
-                    "download_audio",
-                    "💾 Get a direct download link for any audio URL",
-                    "Please provide a download link for this audio: {{audio_url}}",
-                    "💾 I'll create a direct download link for {{audio_url}} using the downloadAudioQuick tool. You'll get a clickable link to download the audio file to your computer!"
                 );
                 
             // ========== WORKFLOW PROMPTS ==========
@@ -1118,6 +1103,60 @@ public class StreamableHttpConfig {
     private Map<String, Object> createErrorResponse(String message) {
         return createErrorResponse(null, message);
     }
+
+    /**
+     * Models often send a JSON object, number or boolean for a String tool parameter (dataJson, limit,
+     * markAsStable). Pass objects and arrays on as JSON text and scalars as their text form, instead of
+     * failing the whole call with "argument type mismatch".
+     */
+    static String asStringArg(Object value, ObjectMapper mapper) throws com.fasterxml.jackson.core.JsonProcessingException {
+        if (value instanceof Map || value instanceof List) {
+            return mapper.writeValueAsString(value);
+        }
+        return String.valueOf(value);
+    }
+
+
+    /**
+     * Sent in initialize to every client, whatever product it uses, so it stays generic: product rules live with
+     * the product (the VoiceBot and Tools Server rules are in exotel_voicebot_guide("start")).
+     */
+    static final String SERVER_INSTRUCTIONS = String.join("\n",
+        "Exotel MCP: tools for Exotel products. Credentials come only from the Authorization header; never put them in chat.",
+        "Before VoiceBot (exotel_voicebot_*) or Tools Server (exotel_tools_server_*) work, call exotel_voicebot_guide(\"start\")",
+        "(also the resource exotel://voicebot/start): it holds the rules for changing bots safely.");
+
+    /** Appends "Guide: exotel_voicebot_guide(topic)" to VoiceBot and Tools Server tool descriptions. */
+    String withGuidePointer(String toolName, String description) {
+        if (docsRegistry == null || toolName == null || "exotel_voicebot_guide".equals(toolName)) return description;
+        if (!toolName.startsWith("exotel_voicebot_") && !toolName.startsWith("exotel_tools_server_")) return description;
+        String topic = docsRegistry.topicForTool(toolName);
+        if (topic == null) return description;
+        return description + " Guide: exotel_voicebot_guide(\"" + topic + "\").";
+    }
+
+    /**
+     * VoiceBot and Tools Server tools report failures as text ("Error 401: ...", "Missing ... credentials") or as
+     * {"ok": false, ...} JSON instead of throwing. Flag those as isError so MCP clients treat them as failures.
+     */
+    static boolean isFailureResult(String toolName, String text) {
+        if (toolName == null || text == null) return false;
+        if (!toolName.startsWith("exotel_voicebot_") && !toolName.startsWith("exotel_tools_server_")) return false;
+        String t = text.stripLeading();
+        if (t.startsWith("Error") || t.startsWith("Missing ") || t.startsWith("Tool execution failed")) return true;
+        if (t.startsWith("{")) {
+            try {
+                com.fasterxml.jackson.databind.JsonNode n = FAILURE_MAPPER.readTree(t);
+                return n.path("ok").isBoolean() && !n.path("ok").asBoolean();
+            } catch (Exception ignored) {
+                return false;
+            }
+        }
+        return false;
+    }
+
+    private static final com.fasterxml.jackson.databind.ObjectMapper FAILURE_MAPPER =
+            new com.fasterxml.jackson.databind.ObjectMapper();
 
     private static String camelToSnake(String camel) {
         if (camel == null || camel.isBlank()) return camel;
@@ -1430,6 +1469,11 @@ public class StreamableHttpConfig {
             )
         ));
         
+        for (com.example.mcp_api.docs.McpDocsRegistry.Doc doc : docsRegistry.all()) {
+            resources.add(createResource(doc.uri(), "voicebot-" + doc.topic().replace('/', '-'), doc.title(),
+                doc.description(), "text/markdown", doc.markdown().getBytes(java.nio.charset.StandardCharsets.UTF_8).length,
+                Map.of("audience", List.of("assistant"), "priority", "start".equals(doc.topic()) ? 1.0 : 0.7)));
+        }
         Map<String, Object> result = Map.of("resources", resources);
         return Map.of(
             "jsonrpc", "2.0",
@@ -1504,6 +1548,12 @@ public class StreamableHttpConfig {
      * This method returns the detailed Exotel API documentation content
      */
     private Map<String, Object> getResourceContent(String uri) {
+        if (uri.startsWith(com.example.mcp_api.docs.McpDocsRegistry.URI_PREFIX)) {
+            return docsRegistry.find(uri)
+                .map(doc -> createTextResourceContent(doc.uri(), "voicebot-" + doc.topic().replace('/', '-'), doc.title(),
+                    "text/markdown", doc.markdown()))
+                .orElse(null);
+        }
         switch (uri) {
             case "exotel://api/voice/overview":
                 return createTextResourceContent(
