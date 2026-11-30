@@ -8,10 +8,10 @@ A Model Context Protocol (MCP) server that provides seamless integration between
 - 📨 **Engage SMS Campaigns**: Create static SMS message campaigns via Engage API
 - ☎️ **Voice Calling**: Initiate voice calls, connect numbers, and integrate with call flows
 - 📊 **Status Tracking**: Real-time delivery status and callback management
-- 🎵 **Quick Audio Tools**: One-click audio playback, download, and web player access
+- 🎵 **Quick Audio Tools**: Audio playback links and web player access
 - 🔍 **Conversational Intelligence**: AI-powered quality analysis of 100% of conversations across voice and digital channels
 - 🤖 **VoiceBot**: Create, manage, and place AI-powered outbound calls with VoiceBots
-- 🎧 **AI Assist**: Configure real-time agent assist (smart reply, transcription, KB) via MCP
+- 🎧 **AI Assist**: Configure real-time agent assist (smart reply, transcription, KB) via MCP (temporarily switched off, see [AI Assist Services](#ai-assist-services))
 - 🔐 **Secure Authentication**: Per-user token-based authentication via Authorization header
 - 🤖 **Claude AI Integration**: Direct integration with Claude through MCP protocol
 
@@ -41,6 +41,7 @@ Realtime receptionist / booking / lead agents over WSS), then use Connect Voice 
 - [Usage](#usage)
 - [API Services](#api-services)
 - [Authentication](#authentication)
+  - [Login rules](#login-rules)
 - [Support](#support)
 
 ## Prerequisites
@@ -84,16 +85,38 @@ To integrate ExotelMCP with Claude, add the following configuration to your Clau
         "Authorization:${AUTH_HEADER}"
       ],
       "env": {
-        "AUTH_HEADER": "{'token':'YOUR_EXOTEL_TOKEN','from_number':'YOUR_FROM_NUMBER','whatsapp_from':'YOUR_WHATSAPP_SENDER_E164','dlt_temp':'YOUR_DLT_TEMPLATE','dlt_entity':'YOUR_DLT_ENTITY','caller_id':'YOUR_CALLER_ID','api_domain':'https://YOUR_SUB_DOMAIN','account_sid':'YOUR_ACCOUNT_SID','exotel_portal_url':'YOUR_EXOTEL_DASHBOARD_BASE_URL','cqa_api_key':'YOUR_CQA_API_KEY','cqa_account_id':'YOUR_CQA_ACCOUNT_ID','cqa_host':'https://cqa-console.in.exotel.com','voicebot_api_key':'YOUR_VOICEBOT_API_KEY','voicebot_api_token':'YOUR_VOICEBOT_API_TOKEN','voicebot_account_id':'YOUR_VOICEBOT_ACCOUNT_ID','calls_api_key':'YOUR_CALLS_API_KEY','calls_api_token':'YOUR_CALLS_API_TOKEN','calls_account_id':'YOUR_CALLS_ACCOUNT_ID','calls_base_url':'https://api.exotel.com'}"
+        "AUTH_HEADER": "{'token':'YOUR_EXOTEL_TOKEN','account_sid':'YOUR_ACCOUNT_SID'}"
       }
     }
   }
 }
 ```
 
+#### Optional product sets
+
+Add only the products you use; every set you include is checked at login (CQA and AI Assist client credentials cannot be checked, so they need a verified set beside them). Each set must be complete, and a wrong or leftover sample value in any set rejects the whole header, so delete the sets you do not need.
+
+```text
+Core (above):  token, account_sid                      optional: from_number, whatsapp_from, caller_id, dlt_temp, dlt_entity, api_domain, exotel_portal_url
+VoiceBot:      voicebot_api_key, voicebot_api_token, voicebot_account_id          optional: voicebot_base_url
+Calls:         calls_api_key, calls_api_token, calls_account_id                   optional: calls_base_url
+Admin:         admin_username, admin_password, voicebot_account_id
+Tools Server:  tools_server_api_key, tools_server_tenant_id                       optional: tools_server_api_token, tools_server_base_url
+CQA:           cqa_api_key, cqa_account_id                                        optional: cqa_host
+AI Assist:     ai_assist_base_url, ai_assist_account_sid + one auth mode (see AI Assist Credentials)
+```
+
+For example, core plus VoiceBot:
+
+```text
+{'token':'YOUR_EXOTEL_TOKEN','account_sid':'YOUR_ACCOUNT_SID','voicebot_api_key':'YOUR_VOICEBOT_API_KEY','voicebot_api_token':'YOUR_VOICEBOT_API_TOKEN','voicebot_account_id':'YOUR_VOICEBOT_ACCOUNT_ID'}
+```
+
+See [Login rules](#login-rules) for what is checked.
+
 ### Required Credentials
 
-Replace the placeholder values with your actual Exotel credentials:
+Replace every `YOUR_...` placeholder with your actual Exotel credentials. A placeholder left in the header is rejected with a 400 naming the field.
 
 #### **YOUR_EXOTEL_TOKEN**: Base64 Encoded API Credentials
 
@@ -129,7 +152,7 @@ echo -n "your_api_key:your_api_secret" | base64
 [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes("your_api_key:your_api_secret"))
 ```
 
-#### **Other Required Values:**
+#### **Other Values (optional, add only the ones you use):**
 
 - **YOUR_FROM_NUMBER**: Your registered Exotel phone number (from Dashboard → Numbers)
 - **YOUR_DLT_TEMPLATE**: DLT template ID for SMS compliance (from Dashboard → DLT)
@@ -155,9 +178,11 @@ echo -n "your_api_key:your_api_secret" | base64
 - **YOUR_CALLS_API_KEY**: Exotel CPaaS API key for placing bot-powered calls
 - **YOUR_CALLS_API_TOKEN**: Exotel CPaaS API token for placing bot-powered calls
 - **YOUR_CALLS_ACCOUNT_ID**: Exotel CPaaS account SID for calls (can differ from VoiceBot account)
-- **calls_base_url**: Exotel Calls API base URL (default: `https://api.exotel.com`)
+- **calls_base_url**: Exotel Calls API base URL (`https://api.exotel.com` or `https://api.in.exotel.com`)
 
 > **Note**: VoiceBot credentials are only required if you plan to use the VoiceBot tools. The VoiceBot management API (list/create/delete bots) uses `voicebot_*` credentials, while placing actual calls uses `calls_*` credentials.
+
+> **Base URLs**: leave `voicebot_base_url`, `tools_server_base_url` and `te_base_url` out. The server uses the bases its operator configured (`VOICEBOT_BASE_URL`, `TOOLS_SERVER_BASE_URL`, `TE_BASE_URL`), and accepts a caller value only when it equals one of them; any other value is refused with 400 and blocks every tool in the session. All three default to the production India stamps; an operator running a non-prod server sets all three to the same environment (`TE_BASE_URL` empty switches the Tools Extension tools off).
 
 #### **AI Assist Credentials:**
 
@@ -210,9 +235,7 @@ Once configured, you can use Claude to interact with Exotel services using natur
 - "Connect +919999999999 with +919888888888"
 
 **Audio Commands:**
-- "Play audio from https://example.com/song.mp3"
 - "Open the audio player interface"
-- "Download audio from https://example.com/podcast.mp3"
 
 **Conversational Intelligence -- Setup Commands:**
 - "Login to CQA as admin@exotel.com on tenant my_tenant"
@@ -386,15 +409,7 @@ Get information about phone number +919999999999
 ### Audio Services
 
 #### Quick Audio Tools
-Quick one-click audio playback and management tools.
-
-##### Quick Play Audio
-Get instant clickable links to play any audio URL in your browser.
-
-**Example**: 
-```
-Play audio from https://example.com/song.mp3
-```
+Web audio player access.
 
 ##### Open Audio Player
 Access the web-based audio player interface for full control.
@@ -404,14 +419,6 @@ Access the web-based audio player interface for full control.
 Open the audio player interface
 ```
 
-##### Quick Download
-Get direct download links for any audio file.
-
-**Example**: 
-```
-Download audio from https://example.com/song.mp3
-```
-
 ### Conversational Intelligence Services
 
 Exotel [Conversational Intelligence](https://exotel.com/products/conversation-quality-analysis/) analyzes 100% of customer conversations across voice and digital channels using AI, delivering real-time quality intelligence. The platform reviews thousands of conversations in minutes, maintaining over 90% accuracy in objective evaluations — replacing manual sampling with continuous, automated QA at scale.
@@ -419,6 +426,7 @@ Exotel [Conversational Intelligence](https://exotel.com/products/conversation-qu
 **Authentication:** CQA tools use two authentication methods:
 - **Setup tools** (login, quality profiles, API keys, assignment rules) use JWT authentication obtained via the login tool -- no pre-configured credentials needed
 - **Ingestion & analysis tools** (ingest, status, results) use your `cqa_api_key` configured in the MCP auth header
+- **Login:** the MCP auth header must also carry a set this server can verify, such as core `token` + `account_sid`; a CQA-only header is refused with a 401 (see Login rules)
 
 **API key**: Generate your API key from the **Conversational Intelligence console** or via the `exotel_cqa_create_api_key` MCP tool, then provide it as `cqa_api_key` in the MCP configuration.
 
@@ -525,6 +533,22 @@ Get the quality analysis for analysis ID a1b2c3d4-e5f6-7890-abcd-ef1234567890
 
 Create and manage AI-powered VoiceBots that handle entire phone conversations autonomously.
 
+For how-tos, rules and use-case playbooks, ask the agent to call `exotel_voicebot_guide` (topic `start`). The same pages are MCP resources at `exotel://voicebot/{topic}`.
+
+#### Changes for existing VoiceBot clients (voicebot builder tools release)
+
+| Change | What to do |
+|---|---|
+| The server lists 96 tools instead of 85: 9 VoiceBot / Tools Server tools removed, 20 added | Use the replacements: `exotel_voicebot_assistant_push_version` and `exotel_voicebot_assistant_update_prompt` → `exotel_voicebot_update_config` with `assistant_config`; `exotel_voicebot_assistant_create_multiagent` → `exotel_voicebot_assistant_create`; `exotel_voicebot_transcript_get` → `exotel_voicebot_conversations_list` with `fields=transcript`; `exotel_voicebot_specialization_list` / `_create` / `_update` and `exotel_tools_server_tenant_spawn` / `_terminate` have no replacement |
+| `exotel_voicebot_update_config` now creates a new bot version at 0% traffic instead of editing the bot in place; live calls change only after `exotel_voicebot_bot_version_promote` or `exotel_voicebot_bot_traffic_set` | Promote or split traffic after the update; `markAsStable=true` is refused |
+| `exotel_voicebot_update_config`: `configJson` is renamed `dataJson`; unknown keys are rejected with the allowed list; the result is a JSON envelope (`ok`, ids, version), not the raw upstream body | Rename the argument; read the envelope |
+| `exotel_voicebot_get_details`: `voiceBotId` is renamed `botId`; optional `version`; the result is a JSON envelope with secrets redacted, and agents' `tools` field is left out (`mcp_tools` holds the tools) | Rename the argument |
+| `exotel_voicebot_*` and `exotel_tools_server_*` failures are flagged `isError: true` (text starting `Error`, `Missing ` or `Tool execution failed`, or JSON with `ok: false`) | Clients can rely on `isError` instead of parsing text |
+| A number or boolean sent for a `String` parameter is converted instead of failing (all tools) | None |
+| `initialize` returns short server `instructions`; `resources/list` grows from 19 to 44 entries (25 guide pages) | None |
+| `exotel_tools_server_corpus_documents_update` removes documents only with `confirm=true`; without it the result is a preview | Show the preview, then call again with `confirm=true` |
+| New Tools Extension tools (`exotel_voicebot_te_*`) use `TE_BASE_URL` (default `https://voicebot-te.in.exotel.com/voicebot`); a caller may send `te_base_url` only when it equals a configured base, or every request is refused with 400 | Operators of a non-prod server: set `TE_BASE_URL` with `VOICEBOT_BASE_URL`. Callers: leave `te_base_url` out |
+
 #### List VoiceBots
 List all VoiceBots on your account with pagination and status filtering.
 
@@ -542,7 +566,7 @@ Create a VoiceBot that handles customer support for Acme Corp. It should be frie
 ```
 
 #### Find a Call's Transcript
-Map the Call SID from a bot call to its VoiceBot session (`exotel_voicebot_find_session_by_call_sid`), then fetch the transcript (`exotel_voicebot_transcript_get`).
+List the bot's recent conversations with their transcripts (`exotel_voicebot_conversations_list` with `botId`, a date range and `fields=transcript`; keep `limit` small). From a terminal, `exotel voicebot transcript --call-sid <CallSid>` finds the session for a call and prints its transcript.
 
 **Example**:
 ```
@@ -583,13 +607,15 @@ Show me the last 5 bot calls
 
 ### AI Assist Services
 
+> **Temporarily unavailable:** the AI Assist tools are switched off in this server until a security fix (AIA-629) ships. They are not listed and cannot be called; the other products are unaffected.
+
 Real-time agent assist: transcription, sentiment, smart replies, disposition hints, and knowledge-base grounding for contact-center agents. Tools are prefixed `exotel_aiassist_*`.
 
 **Authentication:** Configure `ai_assist_base_url`, `ai_assist_account_sid`, and one auth mode in the Authorization header (see [AI Assist Credentials](#ai-assist-credentials)). Use `exotel_aiassist_whoami` to verify setup.
 
 **Read tools:** list/get assistants, attachments, KB upload jobs, description templates, ASR providers, LLM languages, agents, interactions, settings, stream URLs.
 
-**Write tools:** create/update/publish/archive/delete assistants and custom templates; attach/detach KB files; update descriptions. All writes require `confirm=true`.
+**Write tools:** create/update/publish/archive/delete assistants and custom templates; detach KB files; update descriptions. Attaching files by URL is temporarily unavailable on the hosted MCP server; add documents in the AI Assist console. All writes require `confirm=true`.
 
 **Testing:** `exotel_aiassist_smoke_test_chat` runs a WebSocket handshake against the assistant stream; `exotel_aiassist_wait_for_kb_ready` polls until KB indexing completes.
 
@@ -636,6 +662,26 @@ The Exotel MCP Server uses secure token-based authentication. All your Exotel cr
 - **Secure Token Handling**: Your Exotel API tokens are securely processed
 - **User Isolation**: Each user's data is kept separate and secure
 - **DLT Compliance**: Built-in support for DLT (Distributed Ledger Technology) requirements for SMS in India
+
+### Login rules
+
+Every request is checked before any tool runs.
+
+- **Allowed hosts**: `voicebot_base_url`, `cqa_host`, `tools_server_base_url`, `ai_assist_base_url` and `exotel_portal_url` must be `https://` on `exotel.com` (or a subdomain), port 443 only, with no user info, IP addresses or query. `api_domain` and `calls_base_url` must be exactly `https://api.exotel.com` or `https://api.in.exotel.com` (no path, no query). These checks run on every request whenever the field is present, whichever credential sets the header carries.
+- **Known API bases**: `voicebot_base_url`, `tools_server_base_url`, `ai_assist_base_url` and `ai_assist_context_path` must match one of the Exotel API bases configured by the operator (defaults: `https://voicebot.in.exotel.com/voicebot/api/v2` (and the same base at `/api/v1`, used by Admin), `https://tools-server-prod.mum1.exotel.com`, `https://ai-assist.in.exotel.com/ai-assist/api`). Host case and trailing slash are ignored. This is checked whenever the field is present, even if the header has no credentials for that product; a mismatch is refused with a 400 naming the field (never the value). Leave the field out to use the default. Operators can change the lists with `VERIFY_VOICEBOT_API_BASES`, `VERIFY_ADMIN_API_BASES`, `VERIFY_TOOLS_SERVER_API_BASES` and `VERIFY_AI_ASSIST_API_BASES` (comma-separated). A check only passes if Exotel answers with a JSON body; any other 2xx is treated as unverifiable (503).
+- **Tool parameters in URLs**: phone numbers passed to the number metadata and bulk call details tools must be digits with an optional leading `+` (5 to 20 digits); ids and filter values that go into a URL (tenant id, version, status, dates) are limited to letters, digits and `_ - . : +`.
+- **Sets are verified**: each complete set is checked against Exotel with one read-only call (Core and Calls: list calls; VoiceBot: list bots; Admin: list personas; Tools Server: list tools; AI Assist: list assistants). Results are cached for 5 minutes (30 seconds if rejected).
+- **At least one verified set**: a header is accepted only if at least one set passed its live check against Exotel. Sets that cannot be checked never log anyone in on their own; they work only next to a verified set (for example core `token` + `account_sid`):
+  - **CQA** (`cqa_api_key` + `cqa_account_id`): the CQA API has no read-only call that works with the API key yet (CEC-1442), so a CQA set is not checked at login. A CQA-only header is refused with a 401; send CQA together with a verified set. CQA calls are still checked by CQA itself when a tool uses them.
+  - **AI Assist with only `ai_assist_client_id` / `ai_assist_client_secret`**: the bearer comes from an external token endpoint, so it cannot be checked.
+- **Every set you include must pass**: an incomplete set (for example `token` without `account_sid`) or a wrong set rejects the whole header. The error names the set, never a value.
+- **Placeholders and empty values**: a field that is empty or still holds a sample value (`YOUR_...`, `<...>`, `xxx`) is rejected. Placeholder or empty headers never reach any tool.
+
+| Status | Meaning |
+|--------|---------|
+| 400 | A field is empty, still a placeholder, or has an unsafe host or id. The message names the field. |
+| 401 | Header missing or unreadable, a set is incomplete, Exotel rejected a set, or only unverifiable sets were sent. |
+| 503 | Exotel could not be reached to verify a set. Retry shortly (`Retry-After: 5`). Nothing is accepted unchecked. |
 
 ### Getting Your Exotel Credentials
 
@@ -731,7 +777,7 @@ LOGGING_LEVEL_COM_EXAMPLE_MCP_API=INFO
         "Authorization:${AUTH_HEADER}"
       ],
       "env": {
-        "AUTH_HEADER": "{'token':'YOUR_EXOTEL_TOKEN','from_number':'YOUR_FROM_NUMBER','whatsapp_from':'YOUR_WHATSAPP_SENDER_E164','dlt_temp':'YOUR_DLT_TEMPLATE','dlt_entity':'YOUR_DLT_ENTITY','caller_id':'YOUR_CALLER_ID','api_domain':'https://YOUR_SUB_DOMAIN','account_sid':'YOUR_ACCOUNT_SID','exotel_portal_url':'YOUR_EXOTEL_DASHBOARD_BASE_URL','cqa_api_key':'YOUR_CQA_API_KEY','cqa_account_id':'YOUR_CQA_ACCOUNT_ID','cqa_host':'https://cqa-console.in.exotel.com','voicebot_api_key':'YOUR_VOICEBOT_API_KEY','voicebot_api_token':'YOUR_VOICEBOT_API_TOKEN','voicebot_account_id':'YOUR_VOICEBOT_ACCOUNT_ID','calls_api_key':'YOUR_CALLS_API_KEY','calls_api_token':'YOUR_CALLS_API_TOKEN','calls_account_id':'YOUR_CALLS_ACCOUNT_ID','calls_base_url':'https://api.exotel.com'}"
+        "AUTH_HEADER": "{'token':'YOUR_EXOTEL_TOKEN','account_sid':'YOUR_ACCOUNT_SID'}"
       }
     }
   }
@@ -765,7 +811,7 @@ docker compose up --build
     "exotel-local": {
       "url": "http://localhost:8080/mcp",
       "headers": {
-        "Authorization": "{'calls_api_key':'YOUR_CALLS_API_KEY','calls_api_token':'YOUR_CALLS_API_TOKEN','calls_account_id':'YOUR_ACCOUNT_SID','token':'YOUR_EXOTEL_TOKEN','account_sid':'YOUR_ACCOUNT_SID'}"
+        "Authorization": "{'token':'YOUR_EXOTEL_TOKEN','account_sid':'YOUR_ACCOUNT_SID'}"
       }
     }
   }
@@ -788,7 +834,7 @@ docker compose up --build
         "Authorization:${AUTH_HEADER}"
       ],
       "env": {
-        "AUTH_HEADER": "{'calls_api_key':'YOUR_CALLS_API_KEY','calls_api_token':'YOUR_CALLS_API_TOKEN','calls_account_id':'YOUR_ACCOUNT_SID','token':'YOUR_EXOTEL_TOKEN','account_sid':'YOUR_ACCOUNT_SID'}"
+        "AUTH_HEADER": "{'token':'YOUR_EXOTEL_TOKEN','account_sid':'YOUR_ACCOUNT_SID'}"
       }
     }
   }
@@ -867,6 +913,7 @@ curl https://your-domain.com/mcp
 - Double-check your API Key and API Secret from Exotel Dashboard → Settings → API Settings
 - Ensure the colon (`:`) separator is included between API Key and Secret before encoding
 - Check that your account SID matches your Exotel account
+- The error message names the credential set that failed; remove that set or correct it (see [Login rules](#login-rules))
 - Ensure your phone numbers are properly registered with Exotel
 
 #### SMS Not Delivered

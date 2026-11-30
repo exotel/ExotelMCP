@@ -67,7 +67,8 @@ answered but the onward connection failed, no speech, very short session, wrong 
 ## 6. Improve and repeat
 
 - Prompt / behaviour: read the current instruction with MCP `exotel_voicebot_assistant_get_config`
-  (`version: "stable"`), then `exotel_voicebot_assistant_update_prompt` with the full new instruction.
+  (`version: "stable"`), then `exotel_voicebot_update_config` with the full new instruction in
+  `assistant_config` (creates a new bot version at 0% traffic), and `exotel_voicebot_bot_version_promote` to make it live.
   Change one thing per iteration.
 - Voice, ASR, VAD, greeting interruption: MCP `exotel_voicebot_update_config` with only the fields to change.
 - Test-call again (step 3, ask again) and compare transcripts.

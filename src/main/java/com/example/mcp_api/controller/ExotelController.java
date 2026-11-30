@@ -3,7 +3,6 @@ package com.example.mcp_api.controller;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
-import org.springframework.util.MultiValueMap;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import com.example.mcp_api.service.ExotelService;
@@ -11,7 +10,6 @@ import com.example.mcp_api.dto.BulkSMSRequest;
 import com.example.mcp_api.dto.BulkDynamicSMS;
 
 import jakarta.servlet.http.HttpServletRequest;
-import java.util.HashMap;
 import java.util.Map;
 
 @RestController
@@ -35,12 +33,6 @@ public class ExotelController {
         
         logger.info("Sending SMS to: {}", toNumber);
         try {
-            // Store auth header for this session
-            String authHeader = request.getHeader("Authorization");
-            if (authHeader != null) {
-                exotelService.setAuthHeaderForSession(authHeader);
-            }
-            
             String response = exotelService.sendSmsToUserEndpoint(toNumber, message, dltTemplateId, dltEntityId);
             return ResponseEntity.ok(response);
         } catch (Exception e) {
@@ -56,12 +48,6 @@ public class ExotelController {
         
         logger.info("Sending voice call to: {}", toNumber);
         try {
-            // Store auth header for this session
-            String authHeader = request.getHeader("Authorization");
-            if (authHeader != null) {
-                exotelService.setAuthHeaderForSession(authHeader);
-            }
-            
             String response = exotelService.sendVoiceCallToUserEndpoint(toNumber);
             return ResponseEntity.ok(response);
         } catch (Exception e) {
@@ -78,124 +64,10 @@ public class ExotelController {
         
         logger.info("Connecting call from: {} to: {}", fromNumber, toNumber);
         try {
-            // Store auth header for this session
-            String authHeader = request.getHeader("Authorization");
-            if (authHeader != null) {
-                exotelService.setAuthHeaderForSession(authHeader);
-            }
-            
             String response = exotelService.outgoingCallToConnectNumber(fromNumber, toNumber);
             return ResponseEntity.ok(response);
         } catch (Exception e) {
             logger.error("Error connecting call", e);
-            return ResponseEntity.badRequest().body(Map.of("message", e.getMessage()));
-        }
-    }
-    
-    @PostMapping("/sms-status-callback/{callbackId}/{tokenMd5}")
-    public ResponseEntity<?> smsStatusCallback(
-            @PathVariable String callbackId,
-            @PathVariable String tokenMd5,
-            @RequestParam(required = false) MultiValueMap<String, String> formData,
-            @RequestBody(required = false) Map<String, Object> jsonData,
-            HttpServletRequest request) {
-        
-        logger.info("Received SMS callback for ID: {}, Token: {}", callbackId, tokenMd5);
-        logger.info("Content-Type: {}", request.getContentType());
-        
-        try {
-            Map<String, String> callbackData = new HashMap<>();
-            
-            // Handle JSON data (new format)
-            if (jsonData != null && !jsonData.isEmpty()) {
-                logger.info("Processing JSON SMS callback data");
-                jsonData.forEach((key, value) -> {
-                    if (value != null) {
-                        callbackData.put(key, String.valueOf(value));
-                        logger.info("{}: {}", key, value);
-                    }
-                });
-            }
-            // Handle form data (legacy format)
-            else if (formData != null && !formData.isEmpty()) {
-                logger.info("Processing form SMS callback data");
-                formData.forEach((key, values) -> {
-                    if (!values.isEmpty()) {
-                        callbackData.put(key, values.get(0));
-                        logger.info("{}: {}", key, values.get(0));
-                    }
-                });
-            }
-            else {
-                logger.warn("No SMS callback data received");
-                return ResponseEntity.badRequest().body(Map.of("message", "No callback data provided"));
-            }
-            
-            // Save SMS callback to database using improved method
-            exotelService.saveSmsCallback(callbackData, tokenMd5);
-            
-            return ResponseEntity.ok(Map.of(
-                "message", "SMS callback received and processed successfully",
-                "callback_id", callbackId,
-                "sms_sid", callbackData.get("SmsSid"),
-                "status", callbackData.get("Status")
-            ));
-        } catch (Exception e) {
-            logger.error("Error processing SMS callback for ID: {}", callbackId, e);
-            return ResponseEntity.badRequest().body(Map.of("message", e.getMessage()));
-        }
-    }
-    
-    @PostMapping("/call-status/{callbackId}/{tokenMd5}")
-    public ResponseEntity<?> callStatusCallback(
-            @PathVariable String callbackId,
-            @PathVariable String tokenMd5,
-            @RequestParam(required = false) MultiValueMap<String, String> formData,
-            @RequestBody(required = false) Map<String, Object> jsonData,
-            HttpServletRequest request) {
-        
-        logger.info("Received Voice callback for ID: {}, Token: {}", callbackId, tokenMd5);
-        logger.info("Content-Type: {}", request.getContentType());
-        
-        try {
-            Map<String, String> callbackData = new HashMap<>();
-            
-            // Handle JSON data (new format)
-            if (jsonData != null && !jsonData.isEmpty()) {
-                logger.info("Processing JSON callback data");
-                jsonData.forEach((key, value) -> {
-                    if (value != null) {
-                        callbackData.put(key, String.valueOf(value));
-                        logger.info("{}: {}", key, value);
-                    }
-                });
-            }
-            // Handle form data (legacy format)
-            else if (formData != null && !formData.isEmpty()) {
-                logger.info("Processing form callback data");
-                formData.forEach((key, values) -> {
-                    if (!values.isEmpty()) {
-                        callbackData.put(key, values.get(0));
-                        logger.info("{}: {}", key, values.get(0));
-                    }
-                });
-            }
-            else {
-                logger.warn("No callback data received");
-                return ResponseEntity.badRequest().body(Map.of("message", "No callback data provided"));
-            }
-            
-            // Save voice callback to database using callbackId as userId
-            exotelService.saveVoiceCallback(callbackData, tokenMd5);
-            
-            return ResponseEntity.ok(Map.of(
-                "message", "Voice callback received and processed successfully",
-                "callback_id", tokenMd5,
-                "call_sid", callbackData.get("CallSid"),
-                "status", callbackData.get("Status")
-            ));
-        } catch (Exception e) {
-            logger.error("Error processing voice callback for ID: {}", tokenMd5, e);
             return ResponseEntity.badRequest().body(Map.of("message", e.getMessage()));
         }
     }
@@ -207,12 +79,6 @@ public class ExotelController {
         
         logger.info("Fetching SMS callbacks for: {}", toNumber);
         try {
-            // Store auth header for this session
-            String authHeader = request.getHeader("Authorization");
-            if (authHeader != null) {
-                exotelService.setAuthHeaderForSession(authHeader);
-            }
-            
             Map<String, Object> response = exotelService.getSmsCallbacks(toNumber);
             return ResponseEntity.ok(response);
         } catch (Exception e) {
@@ -228,12 +94,6 @@ public class ExotelController {
         
         logger.info("Fetching voice callbacks for: {}", toNumber);
         try {
-            // Store auth header for this session
-            String authHeader = request.getHeader("Authorization");
-            if (authHeader != null) {
-                exotelService.setAuthHeaderForSession(authHeader);
-            }
-            
             Map<String, Object> response = exotelService.getVoiceCallCallbacks(toNumber);
             return ResponseEntity.ok(response);
         } catch (Exception e) {
@@ -249,12 +109,6 @@ public class ExotelController {
         
         logger.info("Fetching bulk voice call details...");
         try {
-            // Store auth header for this session
-            String authHeader = request.getHeader("Authorization");
-            if (authHeader != null) {
-                exotelService.setAuthHeaderForSession(authHeader);
-            }
-            
             String response = exotelService.getBulkCallDetails(fromNumber);
             return ResponseEntity.ok(response);
         } catch (Exception e) {
@@ -270,12 +124,6 @@ public class ExotelController {
         
         logger.info("Fetching number metadata...");
         try {
-            // Store auth header for this session
-            String authHeader = request.getHeader("Authorization");
-            if (authHeader != null) {
-                exotelService.setAuthHeaderForSession(authHeader);
-            }
-            
             String response = exotelService.getNumberMetadata(number);
             return ResponseEntity.ok(response);
         } catch (Exception e) {
@@ -291,12 +139,6 @@ public class ExotelController {
         
         logger.info("Sending bulk SMS to: {}", payload.toNumber());
         try {
-            // Store auth header for this session
-            String authHeader = request.getHeader("Authorization");
-            if (authHeader != null) {
-                exotelService.setAuthHeaderForSession(authHeader);
-            }
-            
             String response = exotelService.sendMessageToBulkNumbers(payload.toNumber(), payload.message());
             return ResponseEntity.ok(response);
         } catch (Exception e) {
@@ -313,12 +155,6 @@ public class ExotelController {
         
         logger.info("Connecting to call flow: {}", appId);
         try {
-            // Store auth header for this session
-            String authHeader = request.getHeader("Authorization");
-            if (authHeader != null) {
-                exotelService.setAuthHeaderForSession(authHeader);
-            }
-            
             String response = exotelService.connectNumberToCallFlow(appId, fromNumber);
             return ResponseEntity.ok(response);
         } catch (Exception e) {
@@ -346,12 +182,6 @@ public class ExotelController {
         
         logger.info("Sending dynamic bulk SMS with {} messages", payload.message().size());
         try {
-            // Store auth header for this session
-            String authHeader = request.getHeader("Authorization");
-            if (authHeader != null) {
-                exotelService.setAuthHeaderForSession(authHeader);
-            }
-            
             String response = exotelService.sendDynamicBulkSmsEndpoint(payload.message());
             return ResponseEntity.ok(response);
         } catch (Exception e) {
