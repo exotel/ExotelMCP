@@ -693,18 +693,24 @@ test('starter servers survive junk input and refuse requests without the secret'
     const c = net.connect(port, '127.0.0.1', () => c.end(text));
     c.on('data', () => {}); c.on('close', resolve); c.on('error', resolve);
   });
+  const API = { EXOTEL_API_KEY: 'k', EXOTEL_API_TOKEN: 't', EXOTEL_ACCOUNT_SID: 'x' };
   const servers = [
-    { file: events.scaffold('node', dir).file, cmd: process.execPath, env: { EXOTEL_EVENTS_TOKEN: 's3cret', EXOTEL_ACCOUNT_SID: 'x' }, ok: '/exotel/events/s3cret', bad: '/exotel/events/wrong', post: true },
+    { file: events.scaffold('node', dir).file, cmd: process.execPath, env: { EXOTEL_EVENTS_TOKEN: 's3cret', ...API }, ok: '/exotel/events/s3cret', bad: '/exotel/events/wrong', post: true },
     { file: applet.scaffold('connect', 'node', dir).file, cmd: process.execPath, env: { APPLET_KEY: 's3cret' }, ok: '/connect?key=s3cret&digits=1', bad: '/connect?key=wrong', post: false },
   ];
   if (spawnSync('python3', ['--version']).status === 0) {
-    servers.push({ file: events.scaffold('python', dir).file, cmd: 'python3', env: { EXOTEL_EVENTS_TOKEN: 's3cret', EXOTEL_ACCOUNT_SID: 'x' }, ok: '/exotel/events/s3cret', bad: '/exotel/events/wrong', post: true });
+    servers.push({ file: events.scaffold('python', dir).file, cmd: 'python3', env: { EXOTEL_EVENTS_TOKEN: 's3cret', ...API }, ok: '/exotel/events/s3cret', bad: '/exotel/events/wrong', post: true });
     servers.push({ file: applet.scaffold('connect', 'python', dir).file, cmd: 'python3', env: { APPLET_KEY: 's3cret' }, ok: '/connect?key=s3cret&digits=1', bad: '/connect?key=wrong', post: false });
   }
   for (const s of servers) {
     // Without a secret configured it must refuse to start.
     const noSecret = spawnSync(s.cmd, [s.file], { env: { PATH: process.env.PATH, PORT: '0' }, timeout: 5000 });
     assert.notStrictEqual(noSecret.status, 0, `${path.basename(s.file)} must not start without a secret`);
+    if (s.post) {
+      // Nor without the API credentials it needs to act on the call.
+      const noApi = spawnSync(s.cmd, [s.file], { env: { PATH: process.env.PATH, PORT: '0', EXOTEL_EVENTS_TOKEN: 's3cret' }, timeout: 5000 });
+      assert.notStrictEqual(noApi.status, 0, `${path.basename(s.file)} must not start without EXOTEL_API_KEY/TOKEN/ACCOUNT_SID`);
+    }
     const port = await freePort();
     const child = sp(s.cmd, [s.file], { env: { PATH: process.env.PATH, PORT: String(port), ...s.env } });
     try {
@@ -715,6 +721,10 @@ test('starter servers survive junk input and refuse requests without the secret'
       for (const junk of ['null', '[]', '{not json', '"x"', '{"event_name":1}', 'x'.repeat(300 * 1024)]) await call(s.ok, junk).catch(() => {});
       await raw(port, 'GET //%%%zz?\x00 HTTP/1.1\r\nHost: x\r\n\r\n');
       await raw(port, 'POST /exotel/events/s3cret HTTP/1.1\r\nHost: x\r\nContent-Length: abc\r\n\r\n{}');
+      // Non-ASCII path and Authorization header (Python's compare_digest raises on non-ASCII str), wrong content type.
+      await raw(port, Buffer.from('POST /exotel/events/s3cr\u00e9t HTTP/1.1\r\nHost: x\r\nAuthorization: Basic \u00e9\u00e9\r\nContent-Length: 2\r\n\r\n{}', 'latin1'));
+      await raw(port, Buffer.from('POST /exotel/events/\u00e9 HTTP/1.1\r\nHost: x\r\nContent-Length: 2\r\n\r\n{}', 'utf8'));
+      if (s.post) await fetch(url(s.ok), { method: 'POST', body: 'a=1', headers: { 'Content-Type': 'application/x-www-form-urlencoded' } }).catch(() => {});
       await new Promise((r) => setTimeout(r, 200));
       assert.strictEqual(child.exitCode, null, `${path.basename(s.file)} crashed on junk input`);
       assert.strictEqual((await call(s.ok, '{"event_name":"ping"}')).status, 200, `${path.basename(s.file)} still serves after junk`);
