@@ -1,3 +1,7 @@
+# Python bytecode (e.g. from checking the event templates)
+__pycache__/
+*.pyc
+
 # Java
 *.class
 *.log
@@ -61,7 +65,3 @@ bin/
 # Ignore generated docs
 /target/site/
 
-
-# Python bytecode (e.g. from checking the event templates)
-__pycache__/
-*.pyc
