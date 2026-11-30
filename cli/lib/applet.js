@@ -108,7 +108,7 @@ function checkGather(body, problems) {
 }
 
 function checkStream(body, problems) {
-  if (!body.url || !/^wss?:\/\/\S+$/.test(body.url)) problems.push('"url" must be a ws:// or wss:// URL');
+  if (!body.url || !/^wss:\/\/\S+$/.test(body.url)) problems.push('"url" must be a wss:// URL (ws:// is not encrypted)');
 }
 
 async function test(type, url, { params = {}, timeoutMs } = {}) {

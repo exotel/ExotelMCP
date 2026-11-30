@@ -85,6 +85,19 @@ function voiceAiSetup(flags) {
   return out({ platform: platform || 'own-bot', voicebotUrl: url, steps }, steps.join('\n'));
 }
 
+const LEG_SID = /^[A-Za-z0-9_-]{1,64}$/;
+
+/**
+ * Sends ExoML to a leg (POST /legs/<leg_sid>/actions), approved by the command's confirmation. The leg SID can come
+ * from an event body, which anyone who knows the tunnel URL can post, so only a plain SID is ever put in the URL.
+ */
+function legActor(a, send = (req) => rest.send(req)) {
+  return (leg, xml, tag) => {
+    if (!LEG_SID.test(String(leg || ''))) return Promise.resolve({ ok: false, status: 'skipped (not a leg SID)' });
+    return send(rest.approve(rest.buildRequest(a, { method: 'POST', host: 'cpaas', path: `/v2/accounts/{sid}/legs/${leg}/actions`, json: { action_custom_param: tag, exoml: xml } })));
+  };
+}
+
 async function voiceAiViaLegs(flags) {
   const a = auth();
   const to = need(flags, 'to', /^\+?\d{6,15}$/, 'E.164');
@@ -109,7 +122,7 @@ async function voiceAiViaLegs(flags) {
 
   const data = envelope;
   // Approved by the confirmation above: the call and the actions the CLI sends on its events.
-  const act = (leg, xml, tag) => rest.send(rest.approve(rest.buildRequest(a, { method: 'POST', host: 'cpaas', path: `${P}/${leg}/actions`, json: { action_custom_param: tag, exoml: xml } })));
+  const act = legActor(a);
   const timeline = [];
   let server = null;
   let finish;
@@ -255,12 +268,11 @@ async function voiceAiInbound(flags) {
   const url = need(flags, 'stream-url', /^wss:\/\/\S{1,594}$/, 'bot wss:// URL');
   const events = need(flags, 'events', /^https:\/\/\S+$/, 'public HTTPS URL of the event endpoint');
   const port = Number(need(flags, 'listen', /^\d{2,5}$/, 'local port behind the --events URL'));
-  const P = '/v2/accounts/{sid}/legs';
   const setup = require('./legs').inboundSteps(number, events);
   if (flags['dry-run']) return out({ dryRun: true, setup, onLegIncoming: '<Flow><Answer/></Flow>', onLegAnswered: `<Flow><StartStream streamType="bidirectional" streamUrl="${xa(url)}"/></Flow>` });
   info(`${setup[0]}\n${setup[1]}\n${setup[2]}`);
   await confirm('live', `While this runs, answer every call that reaches ${events} for ${number} and stream it to ${url}`, flags);
-  const act = (leg, xml, tag) => rest.send(rest.approve(rest.buildRequest(a, { method: 'POST', host: 'cpaas', path: `${P}/${leg}/actions`, json: { action_custom_param: tag, exoml: xml } })));
+  const act = legActor(a);
   const handled = new Set();
   const ev = require('../events');
   const server = await ev.listen({
@@ -362,4 +374,4 @@ async function voiceAi(sub, flags) {
   return res;
 }
 
-module.exports = { voiceAi, VOICE_AI_USAGE, followByPolling, POLL_MS };
+module.exports = { voiceAi, VOICE_AI_USAGE, followByPolling, POLL_MS, legActor };

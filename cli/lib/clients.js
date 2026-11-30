@@ -9,6 +9,9 @@ const { spawnSync } = require('child_process');
 
 const HOME = os.homedir();
 
+// On Windows `claude` installed from npm is claude.cmd, which spawnSync cannot start without a shell.
+const claude = (args) => spawnSync('claude', args, { encoding: 'utf8', shell: process.platform === 'win32' });
+
 function onPath(cmd) {
   const r = spawnSync(process.platform === 'win32' ? 'where' : 'which', [cmd], { encoding: 'utf8' });
   return r.status === 0;
@@ -63,11 +66,15 @@ function normToolsets(v) {
   return String(v).toLowerCase().split(/[,\s]+/).filter((t) => TOOLSETS.includes(t)).join(',');
 }
 
-/** How agents start the relay: the installed `exotel` if it is on PATH, otherwise via npx. Toolsets keep the agent's tool list small. */
-function proxyCommand(toolsets) {
+/**
+ * How agents start the relay: the installed `exotel` if it is on PATH, otherwise via npx. Toolsets keep the agent's
+ * tool list small. On Windows both are .cmd shims that agents cannot start directly, so they run through `cmd /c`.
+ */
+function proxyCommand(toolsets, platform = process.platform) {
   const ts = normToolsets(toolsets);
   const extra = ts ? ['--toolsets', ts] : [];
-  return onPath('exotel') ? { command: 'exotel', args: ['mcp', 'proxy', ...extra] } : { command: 'npx', args: ['-y', 'exotel-cli', 'mcp', 'proxy', ...extra] };
+  const pc = onPath('exotel') ? { command: 'exotel', args: ['mcp', 'proxy', ...extra] } : { command: 'npx', args: ['-y', 'exotel-cli', 'mcp', 'proxy', ...extra] };
+  return platform === 'win32' ? { command: 'cmd', args: ['/c', pc.command, ...pc.args] } : pc;
 }
 
 const CLIENTS = {
@@ -76,15 +83,15 @@ const CLIENTS = {
     detect: () => onPath('claude'),
     install(ctx) {
       const scope = ctx.scope === 'project' ? 'project' : ctx.scope === 'local' ? 'local' : 'user';
-      const exists = spawnSync('claude', ['mcp', 'get', ctx.name], { encoding: 'utf8' }).status === 0;
+      const exists = claude(['mcp', 'get', ctx.name]).status === 0;
       const pc = proxyCommand(ctx.toolsets);
       const addArgs = ['mcp', 'add', ctx.name, '--scope', scope, '--', pc.command, ...pc.args];
       if (ctx.dryRun) return { command: `claude ${addArgs.join(' ')}`, status: exists ? 'would-replace' : 'would-add' };
       if (exists) {
         if (!ctx.force) return { status: 'exists', hint: `"${ctx.name}" is already registered in Claude Code; pass --force to replace it` };
-        spawnSync('claude', ['mcp', 'remove', ctx.name, '-s', scope], { encoding: 'utf8' });
+        claude(['mcp', 'remove', ctx.name, '-s', scope]);
       }
-      const r = spawnSync('claude', addArgs, { encoding: 'utf8' });
+      const r = claude(addArgs);
       if (r.status !== 0) return { status: 'error', error: (r.stderr || r.stdout || '').trim().slice(0, 400) };
       return { status: exists ? 'replaced' : 'added', scope, next: 'Restart Claude Code or run /mcp' };
     },
@@ -203,7 +210,7 @@ function uninstall({ name = 'exotel', secrets = [] } = {}) {
   const changed = [];
   if (onPath('claude')) {
     for (const scope of ['user', 'local', 'project']) {
-      const r = spawnSync('claude', ['mcp', 'remove', name, '-s', scope], { encoding: 'utf8' });
+      const r = claude(['mcp', 'remove', name, '-s', scope]);
       if (r.status === 0) changed.push(`Claude Code (${scope}): removed ${name}`);
     }
   }

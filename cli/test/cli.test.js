@@ -139,7 +139,13 @@ test('token appears in exactly one place: install writes none; logout removes en
   for (const k of Object.keys(env)) if (/^EXOTEL_/.test(k) && k !== 'EXOTEL_CONFIG_DIR') delete env[k];
   delete env.CODEX_HOME; // set by another test; this one uses the sandbox home
   const bin = path.join(__dirname, '..', 'bin', 'exotel.js');
-  const run = (args, input) => spawnSync(process.execPath, [bin, ...args, '--json'], { env, input: input || '', encoding: 'utf8' });
+  const project = path.join(home, 'project');
+  fs.mkdirSync(project, { recursive: true });
+  const run = (args, input) => spawnSync(process.execPath, [bin, ...args, '--json'], { env, cwd: project, input: input || '', encoding: 'utf8' });
+  // Every file in the sandbox (home and the project folder) except the one credentials file.
+  const walk = (d) => fs.readdirSync(d, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(path.join(d, e.name)) : [path.join(d, e.name)]));
+  const leaks = (secrets) => walk(home).filter((f) => !f.endsWith(path.join('exotel', 'credentials.json')))
+    .filter((f) => { const t = fs.readFileSync(f, 'utf8'); return secrets.some((x) => t.includes(x)); });
   fs.mkdirSync(path.join(home, '.cursor'), { recursive: true });
   fs.mkdirSync(path.join(home, '.codex'), { recursive: true });
   assert.strictEqual(run(['login', '--account-sid', 'acme1', '--api-key', 'KEYabcdef012345', '--region', 'in', '--api-token-stdin', '--no-verify'], 'TESTTOKEN0123456789abcdef').status, 0);
@@ -152,12 +158,21 @@ test('token appears in exactly one place: install writes none; logout removes en
     assert.match(t, /proxy/);
     assert.ok(!t.includes('TESTTOKEN') && !t.includes(b64) && !t.includes('KEYabcdef'), `${f} must not contain credentials`);
   }
+  // Re-runs (--force makes timestamped backups) and project scope (files in the project folder) add no copy either.
+  assert.strictEqual(run(['mcp', 'install', '--client', 'cursor,codex', '--force']).status, 0);
+  assert.strictEqual(run(['mcp', 'install', '--client', 'cursor', '--scope', 'project']).status, 0);
+  assert.ok(fs.existsSync(path.join(project, '.cursor', 'mcp.json')));
+  assert.deepStrictEqual(leaks(['TESTTOKEN0123456789abcdef', b64]).filter((f) => f !== oldBackup), [], 'only credentials.json holds the token');
+  const credFile = path.join(home, '.config', 'exotel', 'credentials.json');
+  if (process.platform !== 'win32') assert.strictEqual(fs.statSync(credFile).mode & 0o777, 0o600);
   const lo = JSON.parse(run(['logout']).stdout);
   assert.strictEqual(lo.removed, true);
   assert.ok(!fs.existsSync(path.join(home, '.config', 'exotel', 'credentials.json')));
   assert.ok(!fs.readFileSync(path.join(home, '.cursor', 'mcp.json'), 'utf8').includes('"exotel"'));
   assert.ok(!fs.readFileSync(path.join(home, '.codex', 'config.toml'), 'utf8').includes('mcp_servers.exotel'));
   assert.ok(!fs.readFileSync(oldBackup, 'utf8').includes(b64), 'old backup must be scrubbed');
+  assert.deepStrictEqual(leaks(['TESTTOKEN0123456789abcdef', b64]), [], 'after logout no copy of the token is left anywhere');
+  assert.ok(!fs.readFileSync(path.join(project, '.cursor', 'mcp.json'), 'utf8').includes('"exotel"'), 'project-scope entry removed');
 });
 
 test('tomlString escapes single quotes', () => {
@@ -216,3 +231,34 @@ test('voicebot prompt is one MCP tool call (dry-run shows it); memory commands a
   assert.notStrictEqual(run(['voicebot', 'memory', 'on', '--bot-id', 'abc']).status, 0, 'no voicebot memory');
 });
 
+test('Windows: agents start the relay through cmd /c (exotel and npx are .cmd shims there)', () => {
+  const win = clients.proxyCommand(undefined, 'win32');
+  assert.strictEqual(win.command, 'cmd');
+  assert.deepStrictEqual(win.args.slice(0, 1), ['/c']);
+  assert.deepStrictEqual(win.args.slice(-2), ['mcp', 'proxy']);
+  const unix = clients.proxyCommand(undefined, 'linux');
+  assert.notStrictEqual(unix.command, 'cmd');
+  assert.deepStrictEqual(unix.args.slice(-2), ['mcp', 'proxy']);
+});
+
+test('voice-ai event handlers send actions only to plain leg SIDs, never a path taken from an event body', async () => {
+  const { legActor } = require('../lib/commands/voice-ai');
+  const sent = [];
+  const act = legActor({ account_sid: 'acct', token: 'dA==', api_domain: 'https://api.in.exotel.com' }, async (req) => { sent.push(req); return { ok: true, status: 200 }; });
+  for (const bad of ['../../../v2/accounts/acct/trunks', 'a/b', 'abc?x=1', '', undefined, 'x'.repeat(65)]) {
+    const r = await act(bad, '<Flow><Answer/></Flow>', 'answer');
+    assert.strictEqual(r.ok, false, `refused: ${bad}`);
+  }
+  assert.strictEqual(sent.length, 0, 'nothing was sent for a bad leg SID');
+  const r = await act('a1b2c3d4e5f6_leg-1', '<Flow><Answer/></Flow>', 'answer');
+  assert.strictEqual(r.status, 200);
+  assert.strictEqual(sent.length, 1);
+  assert.strictEqual(sent[0].url, 'https://cpaas-api.in.exotel.com/v2/accounts/acct/legs/a1b2c3d4e5f6_leg-1/actions');
+  assert.ok(sent[0].approved, 'sent as an approved action');
+});
+
+test('voicebot create without --wait points at a command that exists', () => {
+  const src = fs.readFileSync(path.join(__dirname, '..', 'lib', 'voicebot.js'), 'utf8');
+  assert.ok(!/voicebot create --status/.test(src), 'there is no `voicebot create --status`');
+  assert.match(src, /exotel mcp call exotel_voicebot_creation_status generationId=/);
+});

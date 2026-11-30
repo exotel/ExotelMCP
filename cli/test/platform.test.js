@@ -51,7 +51,7 @@ test('exoml: catches the mistakes developers actually make', () => {
   assert.match(v('<Flow><Dial contactUri="1"/></Flow>'), /missing required attribute exophone/);
   assert.match(v('<Flow><Dial contacturi="1" exophone="2"/></Flow>'), /did you mean contactUri/);
   assert.match(v('<Flow><Mute direction="up"/></Flow>'), /must be one of in, out, both/);
-  assert.match(v('<Flow><StartStream streamType="bidirectional" streamUrl="https://x"/></Flow>'), /ws:\/\/ or wss:\/\//);
+  assert.match(v('<Flow><StartStream streamType="bidirectional" streamUrl="https://x"/></Flow>'), /must be a wss:\/\/ URL/);
   assert.match(v('<Flow><PlaySequence><Hangup/></PlaySequence></Flow>'), /not allowed here/);
   assert.match(v('<Flow><StartPlay>not a url</StartPlay></Flow>'), /http\(s\) audio URL/);
   assert.match(v('<Flow><Say>Tom & Jerry</Say></Flow>'), /unescaped &/);
@@ -213,8 +213,34 @@ test('ui: generic pretty-printer makes tables from API JSON; config stores defau
   assert.strictEqual(ui.suggest('zzzzzz', ['numbers', 'calls']), null);
 });
 
+test('IDs from flags never change the request path (leg, bridge, trunk, campaign, call, session, integration id)', async () => {
+  const cases = [
+    ['leg', 'get', '--leg-sid', '..'], ['leg', 'hangup', '--leg-sid', '../../trunks'], ['bridge', 'get', '--bridge-sid', '%2e%2e'],
+    ['trunk', 'delete', '--trunk-sid', 'a/b'], ['campaigns', 'get', '--campaign-sid', '..%2f..'], ['calls', 'get', '--call-sid', '../Balance'],
+    ['numbers', 'get', '--exophone-sid', '..'], ['voicebot', 'transcript', '--session', '..'], ['integrate', 'elevenlabs', 'result', '--id', '..'],
+  ];
+  for (const c of cases) {
+    const r = await cli([...c, '--dry-run']);
+    assert.strictEqual(r.code, 2, `${c.join(' ')} must be refused as a usage error`);
+  }
+});
+
+test('call audio is wss:// only: leg stream, ExoML StartStream and voice-ai refuse ws://', async () => {
+  const exoml = require('../lib/exoml');
+  assert.strictEqual(exoml.validate('<Flow><StartStream streamType="bidirectional" streamUrl="ws://bot.example.com/x"/></Flow>').valid, false);
+  assert.strictEqual(exoml.validate('<Flow><StartStream streamType="bidirectional" streamUrl="wss://bot.example.com/x"/></Flow>').valid, true);
+  assert.strictEqual((await cli(['leg', 'stream', '--leg-sid', 'L1', '--url', 'ws://bot.example.com/x', '--dry-run'])).code, 2);
+  for (const args of [['voice-ai', 'connect', '--to', '+919876543210', '--stream-url', 'ws://b.example.com/'], ['voice-ai', 'setup', '--stream-url', 'ws://b.example.com/'],
+    ['voice-ai', 'connect', '--via', 'legs', '--to', '+919876543210', '--exophone', '+918000000000', '--stream-url', 'ws://b.example.com/']]) {
+    assert.strictEqual((await cli([...args, '--dry-run'])).code, 2, args.join(' '));
+  }
+});
+
 test('path segments are validated', () => {
   assert.throws(() => rest.seg('../x', 'trunk'), /invalid characters/);
+  for (const bad of ['..', '.', 'a/b', '%2e%2e', '%2F', 'a?b=1', 'a#b', 'a b', '..%2f..']) {
+    assert.throws(() => rest.seg(bad, 'leg-sid'), /invalid characters/, bad);
+  }
   assert.strictEqual(rest.seg('TK123', 'trunk'), 'TK123');
 });
 
@@ -692,18 +718,24 @@ test('starter servers survive junk input and refuse requests without the secret'
     const c = net.connect(port, '127.0.0.1', () => c.end(text));
     c.on('data', () => {}); c.on('close', resolve); c.on('error', resolve);
   });
+  const API = { EXOTEL_API_KEY: 'k', EXOTEL_API_TOKEN: 't', EXOTEL_ACCOUNT_SID: 'x' };
   const servers = [
-    { file: events.scaffold('node', dir).file, cmd: process.execPath, env: { EXOTEL_EVENTS_TOKEN: 's3cret', EXOTEL_ACCOUNT_SID: 'x' }, ok: '/exotel/events/s3cret', bad: '/exotel/events/wrong', post: true },
+    { file: events.scaffold('node', dir).file, cmd: process.execPath, env: { EXOTEL_EVENTS_TOKEN: 's3cret', ...API }, ok: '/exotel/events/s3cret', bad: '/exotel/events/wrong', post: true },
     { file: applet.scaffold('connect', 'node', dir).file, cmd: process.execPath, env: { APPLET_KEY: 's3cret' }, ok: '/connect?key=s3cret&digits=1', bad: '/connect?key=wrong', post: false },
   ];
   if (spawnSync('python3', ['--version']).status === 0) {
-    servers.push({ file: events.scaffold('python', dir).file, cmd: 'python3', env: { EXOTEL_EVENTS_TOKEN: 's3cret', EXOTEL_ACCOUNT_SID: 'x' }, ok: '/exotel/events/s3cret', bad: '/exotel/events/wrong', post: true });
+    servers.push({ file: events.scaffold('python', dir).file, cmd: 'python3', env: { EXOTEL_EVENTS_TOKEN: 's3cret', ...API }, ok: '/exotel/events/s3cret', bad: '/exotel/events/wrong', post: true });
     servers.push({ file: applet.scaffold('connect', 'python', dir).file, cmd: 'python3', env: { APPLET_KEY: 's3cret' }, ok: '/connect?key=s3cret&digits=1', bad: '/connect?key=wrong', post: false });
   }
   for (const s of servers) {
     // Without a secret configured it must refuse to start.
     const noSecret = spawnSync(s.cmd, [s.file], { env: { PATH: process.env.PATH, PORT: '0' }, timeout: 5000 });
     assert.notStrictEqual(noSecret.status, 0, `${path.basename(s.file)} must not start without a secret`);
+    if (s.post) {
+      // Nor without the API credentials it needs to act on the call.
+      const noApi = spawnSync(s.cmd, [s.file], { env: { PATH: process.env.PATH, PORT: '0', EXOTEL_EVENTS_TOKEN: 's3cret' }, timeout: 5000 });
+      assert.notStrictEqual(noApi.status, 0, `${path.basename(s.file)} must not start without EXOTEL_API_KEY/TOKEN/ACCOUNT_SID`);
+    }
     const port = await freePort();
     const child = sp(s.cmd, [s.file], { env: { PATH: process.env.PATH, PORT: String(port), ...s.env } });
     try {
@@ -714,6 +746,10 @@ test('starter servers survive junk input and refuse requests without the secret'
       for (const junk of ['null', '[]', '{not json', '"x"', '{"event_name":1}', 'x'.repeat(300 * 1024)]) await call(s.ok, junk).catch(() => {});
       await raw(port, 'GET //%%%zz?\x00 HTTP/1.1\r\nHost: x\r\n\r\n');
       await raw(port, 'POST /exotel/events/s3cret HTTP/1.1\r\nHost: x\r\nContent-Length: abc\r\n\r\n{}');
+      // Non-ASCII path and Authorization header (Python's compare_digest raises on non-ASCII str), wrong content type.
+      await raw(port, Buffer.from('POST /exotel/events/s3cr\u00e9t HTTP/1.1\r\nHost: x\r\nAuthorization: Basic \u00e9\u00e9\r\nContent-Length: 2\r\n\r\n{}', 'latin1'));
+      await raw(port, Buffer.from('POST /exotel/events/\u00e9 HTTP/1.1\r\nHost: x\r\nContent-Length: 2\r\n\r\n{}', 'utf8'));
+      if (s.post) await fetch(url(s.ok), { method: 'POST', body: 'a=1', headers: { 'Content-Type': 'application/x-www-form-urlencoded' } }).catch(() => {});
       await new Promise((r) => setTimeout(r, 200));
       assert.strictEqual(child.exitCode, null, `${path.basename(s.file)} crashed on junk input`);
       assert.strictEqual((await call(s.ok, '{"event_name":"ping"}')).status, 200, `${path.basename(s.file)} still serves after junk`);
@@ -751,5 +787,38 @@ test('credentials are only ever sent to Exotel over HTTPS', async () => {
     rest.assertExotelHost('http://127.0.0.1:9999/mcp');
   } finally {
     if (before === undefined) delete process.env.EXOTEL_ALLOW_CUSTOM_HOST; else process.env.EXOTEL_ALLOW_CUSTOM_HOST = before;
+  }
+});
+
+test('voice-ai connect --wait: a refused call shows Exotel\'s error and exits 1; an ended call exits at once', async () => {
+  let fail = true;
+  const srv = await serve((req, res) => {
+    res.setHeader('Content-Type', 'application/json');
+    if (req.method === 'POST') {
+      if (fail) { res.statusCode = 400; return res.end('{"RestException":{"Status":400,"Message":"CallerId is not an ExoPhone"}}'); }
+      return res.end('{"Call":{"Sid":"CA123","Status":"queued"}}');
+    }
+    return res.end('{"Call":{"Sid":"CA123","Status":"completed","Duration":"5"}}');
+  });
+  const run = () => new Promise((resolve) => {
+    const t0 = Date.now();
+    const p = spawn(process.execPath, [BIN, 'voice-ai', 'connect', '--to', '+919876543210', '--stream-url', 'wss://b.example.com/', '--wait', '--yes', '--json'], {
+      env: { ...process.env, EXOTEL_AUTH_JSON: JSON.stringify({ ...AUTH, api_domain: `http://127.0.0.1:${srv.address().port}` }), EXOTEL_ALLOW_CUSTOM_HOST: '1', EXOTEL_CONFIG_DIR: '/nonexistent' },
+    });
+    let out = '';
+    p.stdout.on('data', (d) => (out += d));
+    p.on('close', (code) => resolve({ code, out, ms: Date.now() - t0 }));
+  });
+  try {
+    const bad = await run();
+    assert.strictEqual(bad.code, 1, 'refused call exits non-zero');
+    assert.match(bad.out, /CallerId is not an ExoPhone/, 'Exotel\'s error is shown');
+    fail = false;
+    const good = await run();
+    assert.strictEqual(good.code, 0);
+    assert.match(good.out, /"status": "completed"/);
+    assert.ok(good.ms < 15000, `exits when the call ends (took ${good.ms} ms), no leftover timers`);
+  } finally {
+    srv.close();
   }
 });

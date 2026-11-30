@@ -50,7 +50,9 @@ async function create(flags) {
   const generationId = findKey(started, ['generation_id', 'generationId', 'id']);
   if (!generationId) throw new CliError('Bot creation started but no generation_id came back.', EXIT.ERROR, { response: started });
   if (!flags.wait) {
-    return out({ ok: true, generationId, next: `exotel voicebot create --status ${generationId}` }, `Bot generation started: ${generationId}. Re-run with --wait to wait for it.`);
+    // The generation status is a read-only MCP tool; `voicebot create` itself has no status option.
+    const next = `exotel mcp call exotel_voicebot_creation_status generationId=${generationId}`;
+    return out({ ok: true, generationId, next }, `Bot generation started: ${generationId}. Check it with: ${next}\n(or pass --wait next time to wait for it)`);
   }
   info(`Generating bot… (generation ${generationId}; this is not the bot ID)`);
   const deadline = Date.now() + Number(flags.timeout || 240) * 1000;
@@ -145,7 +147,7 @@ async function findConversation(a, callSid, { pages = 6, pageSize = 50 } = {}) {
 }
 
 async function getTranscript(a, sessionId) {
-  const r = await rest.send(rest.buildRequest(a, { host: 'voicebot', path: `/v2/accounts/{sid}/voicebot-conversations/${encodeURIComponent(sessionId)}`, query: { fields: 'transcript' } }));
+  const r = await rest.send(rest.buildRequest(a, { host: 'voicebot', path: `/v2/accounts/{sid}/voicebot-conversations/${rest.seg(sessionId, 'session')}`, query: { fields: 'transcript' } }));
   if (!r.ok) throw new CliError(`Transcript lookup returned HTTP ${r.status}`, EXIT.ERROR, { data: r.data });
   const turns = [];
   const walk = (o) => {

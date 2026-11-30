@@ -18,7 +18,7 @@ const SUBCOMMANDS = {
   events: ['listen', 'scaffold'],
   exoml: ['validate'],
   applet: ['test', 'scaffold'],
-  trunk: ['setup', 'create', 'map-number', 'set-number-mode', 'whitelist-ip', 'destination', 'credentials', 'caller-id', 'delete', 'list', 'get'],
+  trunk: ['setup', 'create', 'map-number', 'set-number-mode', 'whitelist-ip', 'destination', 'credentials', 'caller-id', 'delete'],
   mcp: ['install', 'config', 'clients', 'tools', 'tool', 'call', 'proxy'],
   skill: ['list', 'install'],
   skills: ['list', 'install'],
