@@ -197,10 +197,10 @@ function validate(xml, { target = 'leg' } = {}) {
       if (as.enum && !as.enum.includes(v)) errors.push(`${at}: ${a}="${v}" must be one of ${as.enum.join(', ')}`);
       if (as.kind === 'int' && !/^\d+$/.test(v)) errors.push(`${at}: ${a} must be a whole number`);
       if (as.kind === 'key' && !/^([0-9*#]?)$/.test(v)) errors.push(`${at}: ${a} must be one of 0-9, *, # or empty`);
-      if (as.kind === 'ws' && !/^wss?:\/\/\S+$/.test(v)) errors.push(`${at}: ${a} must be a ws:// or wss:// URL`);
+      // Call audio must be encrypted: Exotel's stream URLs are wss:// only (ws:// is refused, as in voice-ai connect).
+      if (as.kind === 'ws' && !/^wss:\/\/\S+$/.test(v)) errors.push(`${at}: ${a} must be a wss:// URL (ws:// is not encrypted)`);
       if (as.kind === 'url' && !/^https?:\/\/\S+$/.test(v)) errors.push(`${at}: ${a} must be an http(s) URL`);
       if (as.kind === 'endpoint' && !/^https:\/\/\S+$/.test(v)) errors.push(`${at}: ${a} must be an https:// endpoint`);
-      if (as.kind === 'ws' && v.startsWith('ws://')) warnings.push(`${at}: ${a} uses ws:// — use wss:// in production`);
     }
     for (const [a, as] of Object.entries(spec.attrs)) {
       if (as.required && !(a in node.attrs)) errors.push(`${at}: missing required attribute ${a}`);

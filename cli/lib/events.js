@@ -135,6 +135,11 @@ if (Boolean(BASIC_USER) !== Boolean(BASIC_PASS)) {
   console.error('Basic auth needs both EXOTEL_EVENTS_USER and EXOTEL_EVENTS_PASS. Set both, or neither.');
   process.exit(1);
 }
+const missing = ['EXOTEL_API_KEY', 'EXOTEL_API_TOKEN', 'EXOTEL_ACCOUNT_SID'].filter((v) => !process.env[v]);
+if (missing.length) {
+  console.error(\`Set \${missing.join(', ')}: they are needed to send ExoML actions to the call.\`);
+  process.exit(1);
+}
 // Same rule as the MCP's Connect Voice AI tool: wss:// with no spaces, quotes or angle brackets.
 const BOT_WSS = process.env.BOT_WSS || '';
 if (BOT_WSS && !/^wss:\\/\\/[^\\s"'<>]+$/.test(BOT_WSS)) {
@@ -239,18 +244,26 @@ if not TOKEN and not BASIC_USER and os.environ.get("ALLOW_UNAUTHENTICATED") != "
     sys.exit("Set EXOTEL_EVENTS_TOKEN (secret in the event URL) or EXOTEL_EVENTS_USER/PASS. Anyone could post fake call events otherwise.")
 if bool(BASIC_USER) != bool(BASIC_PASS):
     sys.exit("Basic auth needs both EXOTEL_EVENTS_USER and EXOTEL_EVENTS_PASS. Set both, or neither.")
+missing = [v for v in ("EXOTEL_API_KEY", "EXOTEL_API_TOKEN", "EXOTEL_ACCOUNT_SID") if not os.environ.get(v)]
+if missing:
+    sys.exit("Set " + ", ".join(missing) + ": they are needed to send ExoML actions to the call.")
 # Same rule as the MCP's Connect Voice AI tool: wss:// with no spaces, quotes or angle brackets.
 BOT_WSS = os.environ.get("BOT_WSS", "")
 if BOT_WSS and not re.fullmatch(r"wss://[^\\s\\"'<>]+", BOT_WSS):
     sys.exit("BOT_WSS must be a wss:// URL with no spaces, quotes or < >.")
 
 
+def same(a, b):
+    # Compare bytes: compare_digest raises TypeError on non-ASCII str, which a client controls in the path and headers.
+    return hmac.compare_digest(str(a).encode("utf-8", "surrogateescape"), str(b).encode("utf-8", "surrogateescape"))
+
+
 def authorized(handler):
     if TOKEN:
-        return hmac.compare_digest(handler.path.split("?")[0], f"/exotel/events/{TOKEN}")
+        return same(handler.path.split("?")[0], f"/exotel/events/{TOKEN}")
     if BASIC_USER:
         want = "Basic " + base64.b64encode(f"{BASIC_USER}:{BASIC_PASS}".encode()).decode()
-        return hmac.compare_digest(handler.headers.get("Authorization", ""), want)
+        return same(handler.headers.get("Authorization", ""), want)
     return True  # ALLOW_UNAUTHENTICATED=1: local testing only
 
 

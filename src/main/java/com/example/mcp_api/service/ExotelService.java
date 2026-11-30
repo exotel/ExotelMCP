@@ -1805,24 +1805,27 @@ public class ExotelService {
 
         // Source of truth: Exotel's Calls API, called with the requester's own credentials,
         // so the result is always current and always scoped to their account.
+        String liveError;
         try {
             String url = authData.apiDomain() + "/v1/Accounts/" + authData.accountSid() + "/Calls/" + sid + ".json";
             return makeGetRequest(url, authData);
         } catch (Exception e) {
-            logger.warn("Live call lookup failed for {}: {}", sid, e.getMessage());
+            liveError = String.valueOf(e.getMessage());
+            logger.warn("Live call lookup failed for {}: {}", sid, liveError);
         }
 
         // Fallback: the locally stored status-callback record, only if it belongs to this user.
         Optional<VoiceCallback> callbackOpt = voiceCallbackRepository.findByCallSid(sid)
             .filter(cb -> authData.tokenMd5().equals(cb.getUserId()));
         if (!callbackOpt.isPresent()) {
-            return "No record found for CallSid: " + sid;
+            return "No record found for CallSid: " + sid + " (Exotel Calls API: " + liveError + ")";
         }
 
         VoiceCallback callback = callbackOpt.get();
         StringBuilder result = new StringBuilder();
-        result.append("(Exotel API unreachable; showing last status callback received, may be stale)\n");
-        result.append("Call Details for CallSid: ").append(callSid).append("\n");
+        result.append("(Exotel Calls API lookup failed: ").append(liveError)
+              .append("; showing the last status callback received, may be stale)\n");
+        result.append("Call Details for CallSid: ").append(sid).append("\n");
         result.append("=====================================\n");
         result.append("Status: ").append(callback.getStatus()).append("\n");
         result.append("From Number: ").append(callback.getFromNumber()).append("\n");
