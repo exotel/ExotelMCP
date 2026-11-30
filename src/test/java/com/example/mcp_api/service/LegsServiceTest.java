@@ -191,14 +191,26 @@ class LegsServiceTest {
     }
 
     @Test
+    void a404AfterTheHistoryAppearedStops() throws Exception {
+        java.util.concurrent.atomic.AtomicInteger gets = new java.util.concurrent.atomic.AtomicInteger();
+        LegsService.Api api = (m, p, j) -> {
+            if ("POST".equals(m)) return dialed();
+            int n = gets.incrementAndGet();
+            if (n == 1) return new LegsService.Resp(404, "{}", "rq");   // not there yet: keep polling
+            if (n == 2) return new LegsService.Resp(200, "{\"response\":{\"data\":{\"external_events\":[{\"event_info\":"
+                + "{\"event_name\":\"leg_ringing\"},\"date_created\":\"2026-11-11T05:04:20Z\"}]}}}", "rq");
+            return new LegsService.Resp(404, "{}", "rq");               // gone after it existed: stop
+        };
+        ObjectNode out = new LegsService().runBotCall(api, body(), LegsService.streamXml("wss://bot/x"), 5000, 0);
+        assertEquals(3, gets.get(), out.toString());
+        assertTrue(out.path("error").asText().contains("404"), out.toString());
+        assertEquals("LEG123456789", out.path("legSid").asText());
+    }
+
+    @Test
     void pollingStaysInsideTheAccountRateLimit() {
         assertTrue(60_000 / LegsService.POLL_MS <= 60, "at most ~60 event reads a minute per call (limit 100/min)");
     }
-
-    // ---------------------------------------------------------------- hosted inbound
-
-
-
 
     @Test
     void phoneNumbersAreMaskedInLogs() {

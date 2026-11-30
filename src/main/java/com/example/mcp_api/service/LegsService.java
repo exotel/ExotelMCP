@@ -283,6 +283,7 @@ public class LegsService {
         Instant startStreamAt = null;
         long streamDeadline = Long.MAX_VALUE;
         long wait = pollMs;
+        boolean historySeen = false;
         try {
         while (System.currentTimeMillis() - start < budgetMs && System.currentTimeMillis() < streamDeadline) {
             Resp ev = api.call("GET", "/legs/" + leg + "/external_events", null);
@@ -293,11 +294,13 @@ public class LegsService {
                 if (pollMs > 0) Thread.sleep(wait);
                 continue;
             }
-            if (!ev.ok() && ev.status() != 404) {
-                // 404 is expected for about a second after the dial; anything else (401, 403, 400…) will not fix itself.
+            if (!ev.ok() && (ev.status() != 404 || historySeen)) {
+                // 404 is expected only until the history first appears (about a second after the dial); after that, and
+                // for anything else (401, 403, 400…), it will not fix itself.
                 out.put("error", failure("Reading the call's events", ev));
                 break;
             }
+            if (ev.ok()) historySeen = true;
             wait = pollMs;
             for (JsonNode e : events(ev)) {
                 String name = e.path("event_info").path("event_name").asText("");
@@ -407,7 +410,8 @@ public class LegsService {
     static String cpaasBase(String apiDomain) {
         if (apiDomain == null || apiDomain.isBlank() || apiDomain.contains("api.in.exotel.com")) return DEFAULT_CPAAS;
         throw new IllegalStateException("Legs, Bridges and ExoML run only on Mumbai (India) accounts (api.in.exotel.com). "
-            + "This login is for " + apiDomain + ". Use Connect Voice AI (exotel_voicebot_place_call) instead.");
+            + "This login is for " + apiDomain + ". Use Connect Voice AI instead: exotel_connect_voice_ai for your own wss:// bot, "
+            + "exotel_voicebot_place_call for an Exotel VoiceBot.");
     }
 
     /** Checks ExoML before it is sent: well-formed XML, no DTD, root Flow, only known actions. Returns the action names. */
