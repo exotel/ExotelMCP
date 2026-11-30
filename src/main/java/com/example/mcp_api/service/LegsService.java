@@ -57,6 +57,11 @@ public class LegsService {
         "StopMonitoring", "StartPlay", "StopPlay", "StartRecording", "StopRecording", "StartStream", "StopStream");
     static final Set<String> BRIDGE_ACTIONS = Set.of("Refer", "StartPlay", "StopPlay", "Say", "StopSay", "StartRecording",
         "StopRecording", "PlaySequence");
+    /** Event-history poll interval: ~60 requests a minute at most, inside Exotel's default 100/min account limit. */
+    static final long POLL_MS = 1000;
+    /** Longest wait between polls while Exotel answers 429 or 5xx. */
+    static final long MAX_BACKOFF_MS = 8000;
+
     static final Set<String> ENDED = Set.of("leg_terminated", "leg_failed_to_create", "leg_failed", "leg_disconnected", "leg_completed");
 
     private final ObjectMapper om = new ObjectMapper();
@@ -90,7 +95,7 @@ public class LegsService {
             ObjectNode body = legBody(to, exophone, null, customParam);
             body.put("ring_timeout", ring);
             logger.info("Legs bot call: to={}, from={}, bot={}", mask(to), mask(exophone), botId != null ? botId : "custom");
-            return om.writeValueAsString(runBotCall(api(c), body, streamXml(url), (ring + 15) * 1000L, 100));
+            return om.writeValueAsString(runBotCall(api(c), body, streamXml(url), (ring + 15) * 1000L, POLL_MS));
         } catch (IllegalArgumentException | IllegalStateException e) {
             return "Error: " + e.getMessage();
         } catch (Exception e) {
@@ -277,8 +282,23 @@ public class LegsService {
         boolean sent = false;
         Instant startStreamAt = null;
         long streamDeadline = Long.MAX_VALUE;
+        long wait = pollMs;
+        try {
         while (System.currentTimeMillis() - start < budgetMs && System.currentTimeMillis() < streamDeadline) {
             Resp ev = api.call("GET", "/legs/" + leg + "/external_events", null);
+            if (ev.status() == 429 || ev.status() >= 500) {
+                // Throttled or a passing server error: wait longer each time, keep the call.
+                timeline.addObject().put("poll", "HTTP " + ev.status() + ", retrying");
+                wait = Math.min(Math.max(wait, 250) * 2, MAX_BACKOFF_MS);
+                if (pollMs > 0) Thread.sleep(wait);
+                continue;
+            }
+            if (!ev.ok() && ev.status() != 404) {
+                // 404 is expected for about a second after the dial; anything else (401, 403, 400…) will not fix itself.
+                out.put("error", failure("Reading the call's events", ev));
+                break;
+            }
+            wait = pollMs;
             for (JsonNode e : events(ev)) {
                 String name = e.path("event_info").path("event_name").asText("");
                 if (name.isEmpty() || !seen.add(name)) continue;
@@ -302,6 +322,13 @@ public class LegsService {
             if (seen.contains("stream_started") || ENDED.stream().anyMatch(seen::contains)) break;
             if (pollMs > 0) Thread.sleep(pollMs);
         }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            out.put("error", "Stopped while following the call; it may still be live.");
+        } catch (Exception e) {
+            // The call was placed: keep legSid in the result so it can be inspected or hung up.
+            out.put("error", "Lost contact with the Legs API while following the call (" + e.getMessage() + "); it may still be live.");
+        }
         boolean answered = seen.contains("leg_answered");
         boolean streaming = seen.contains("stream_started");
         out.put("answered", answered);
@@ -315,7 +342,9 @@ public class LegsService {
         }
         if (answeredAt != null && streamAt != null) out.put("answerToBotMs", Duration.between(answeredAt, streamAt).toMillis());
         out.put("ok", streaming);
-        if (!answered && ENDED.stream().noneMatch(seen::contains))
+        if (out.has("error") && !streaming)
+            out.put("note", "Check the call with exotel_legs_get legSid=" + leg + "; end it with exotel_legs_action legSid=" + leg + " exoml=<Flow><Hangup/></Flow>.");
+        else if (!answered && ENDED.stream().noneMatch(seen::contains))
             out.put("note", "Still not answered; the leg rings until its ring timeout. Follow it with exotel_legs_get legSid=" + leg + ".");
         else if (!answered) out.put("note", "The call ended without an answer.");
         else if (!streaming && !out.has("error")) out.put("note", "Answered, but the bot did not connect. Check the bot URL; see exotel_legs_get legSid=" + leg + ".");

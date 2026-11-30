@@ -142,6 +142,59 @@ class LegsServiceTest {
         assertTrue(out.path("error").asText().contains("no Legs access"), out.toString());
     }
 
+    private static LegsService.Resp dialed() {
+        return new LegsService.Resp(202, "{\"response\":{\"data\":{\"leg_sid\":\"LEG123456789\"}}}", "rq");
+    }
+
+    @Test
+    void aPermanentEventsErrorStopsAndKeepsTheLegSid() throws Exception {
+        java.util.concurrent.atomic.AtomicInteger gets = new java.util.concurrent.atomic.AtomicInteger();
+        LegsService.Api api = (m, p, j) -> {
+            if ("POST".equals(m)) return dialed();
+            gets.incrementAndGet();
+            return new LegsService.Resp(403, "{\"response\":{\"error_data\":{\"message\":\"Forbidden\"}}}", "rq");
+        };
+        ObjectNode out = new LegsService().runBotCall(api, body(), LegsService.streamXml("wss://bot/x"), 5000, 0);
+        assertEquals(1, gets.get(), "403 is not retried");
+        assertEquals("LEG123456789", out.path("legSid").asText());
+        assertTrue(out.path("error").asText().contains("403") || out.path("error").asText().toLowerCase().contains("forbidden"), out.toString());
+        assertFalse(out.path("note").asText().contains("Still not answered"), out.toString());
+    }
+
+    @Test
+    void throttlingIsRetriedNotFatal() throws Exception {
+        java.util.concurrent.atomic.AtomicInteger gets = new java.util.concurrent.atomic.AtomicInteger();
+        LegsService.Api api = (m, p, j) -> {
+            if ("POST".equals(m) && p.endsWith("/legs")) return dialed();
+            if ("POST".equals(m)) return new LegsService.Resp(202, "{\"response\":{\"data\":{}}}", "rq");
+            int n = gets.incrementAndGet();
+            if (n == 1) return new LegsService.Resp(429, "{}", "rq");
+            String ev = n == 2 ? "leg_answered" : "stream_started";
+            return new LegsService.Resp(200, "{\"response\":{\"data\":{\"external_events\":[{\"event_info\":{\"event_name\":\"" + ev
+                + "\"},\"date_created\":\"2026-11-11T05:04:2" + n + "Z\"}]}}}", "rq");
+        };
+        ObjectNode out = new LegsService().runBotCall(api, body(), LegsService.streamXml("wss://bot/x"), 5000, 0);
+        assertTrue(out.path("botConnected").asBoolean(), out.toString());
+        assertFalse(out.has("error"), out.toString());
+    }
+
+    @Test
+    void aLostConnectionAfterDialKeepsTheLegSid() throws Exception {
+        LegsService.Api api = (m, p, j) -> {
+            if ("POST".equals(m)) return dialed();
+            throw new java.io.IOException("connection reset");
+        };
+        ObjectNode out = new LegsService().runBotCall(api, body(), LegsService.streamXml("wss://bot/x"), 5000, 0);
+        assertEquals("LEG123456789", out.path("legSid").asText());
+        assertTrue(out.path("error").asText().contains("connection reset"), out.toString());
+        assertTrue(out.path("note").asText().contains("Hangup"), out.toString());
+    }
+
+    @Test
+    void pollingStaysInsideTheAccountRateLimit() {
+        assertTrue(60_000 / LegsService.POLL_MS <= 60, "at most ~60 event reads a minute per call (limit 100/min)");
+    }
+
     // ---------------------------------------------------------------- hosted inbound
 
 
