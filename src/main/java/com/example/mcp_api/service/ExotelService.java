@@ -1,5 +1,7 @@
 package com.example.mcp_api.service;
 
+import com.example.mcp_api.auth.AuthContext;
+import com.example.mcp_api.auth.ExotelHostGuard;
 import org.apache.hc.client5.http.classic.HttpClient;
 import org.apache.hc.client5.http.impl.classic.HttpClients;
 import org.apache.hc.client5.http.impl.classic.CloseableHttpClient;
@@ -12,26 +14,19 @@ import org.apache.hc.core5.http.io.entity.StringEntity;
 import org.apache.hc.core5.http.io.support.ClassicRequestBuilder;
 import org.springframework.ai.tool.annotation.Tool;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
-import org.springframework.web.context.request.RequestContextHolder;
-import org.springframework.web.context.request.ServletRequestAttributes;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import com.example.mcp_api.repository.SmsCallbackRepository;
-import com.example.mcp_api.repository.VoiceCallbackRepository;
 import com.example.mcp_api.entity.SmsCallback;
-import com.example.mcp_api.entity.VoiceCallback;
 import com.example.mcp_api.dto.AuthData;
 
-import jakarta.servlet.http.HttpServletRequest;
+import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CompletableFuture;
-import java.util.stream.Collectors;
-import java.util.UUID;
 import java.util.Optional;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -44,14 +39,7 @@ public class ExotelService {
     @Autowired
     private SmsCallbackRepository smsCallbackRepository;
     
-    @Autowired
-    private VoiceCallbackRepository voiceCallbackRepository;
-    
-    @Value("${exotel.base.url:http://localhost:8085}")
-    private String baseUrl;
-    
     private final HttpClient httpClient;
-    private final String callbackId = UUID.randomUUID().toString();
     private final ObjectMapper objectMapper = new ObjectMapper();
     
     // In-memory cache for metadata (simple optimization without Redis)
@@ -75,6 +63,7 @@ public class ExotelService {
             .build();
         
         return HttpClients.custom()
+            .disableRedirectHandling().addResponseInterceptorFirst(UpstreamRedirectGuard.apacheInterceptor())
             .setConnectionManager(connectionManager)
             .setDefaultRequestConfig(requestConfig)
             .setKeepAliveStrategy((response, context) -> Timeout.ofSeconds(30)) // Keep-alive for 30 seconds
@@ -112,15 +101,11 @@ public class ExotelService {
         try {
             String authHeader = getCurrentAuthHeader();
             AuthData authData = parseAuthHeader(authHeader);
-            String statusCallbackUrl = baseUrl + "/sms-status-callback/" + callbackId + "/" + authData.tokenMd5();
-            logger.info("Sending SMS. Callback URL: {}", statusCallbackUrl);
             
             Map<String, String> data = new HashMap<>();
             data.put("From", authData.fromNumber());
             data.put("To", toNumber);
             data.put("Body", message);
-            data.put("StatusCallback", statusCallbackUrl);
-            data.put("StatusCallbackContentType", "application/json");
             data.put("SmsType", "promotional");
             data.put("DltTemplateId", dltTemplateId);
             data.put("DltEntityId", dltEntityId);
@@ -157,27 +142,15 @@ public class ExotelService {
         try {
             String authHeader = getCurrentAuthHeader();
             AuthData authData = parseAuthHeader(authHeader);
-            String statusCallbackUrl = baseUrl + "/call-status/" + callbackId + "/" + authData.tokenMd5();
-            logger.info("Sending call. Callback URL: {}", statusCallbackUrl);
-            
             Map<String, String> data = new HashMap<>();
             data.put("From", toNumber);
             data.put("To", authData.fromNumber());
             data.put("CallerId", authData.callerId());
-            data.put("StatusCallback", statusCallbackUrl);
-            data.put("StatusCallbackContentType", "application/json");
             data.put("Record", "true");
             
             String voiceUrl = authData.apiDomain() + "/v1/Accounts/" + authData.accountSid() + "/Calls/connect.json";
             String response = makeHttpRequest(voiceUrl, data, authData);
             logger.info("Voice call response: {}", response);
-            
-            // Save initial call data to database
-            try {
-                saveInitialVoiceCallback(response, authData.tokenMd5());
-            } catch (Exception e) {
-                logger.error("Error saving initial voice callback", e);
-            }
             
             return response;
         } catch (Exception e) {
@@ -198,26 +171,14 @@ public class ExotelService {
         try {
             String authHeader = getCurrentAuthHeader();
             AuthData authData = parseAuthHeader(authHeader);
-            String statusCallbackUrl = baseUrl + "/call-status/" + callbackId + "/" + authData.tokenMd5();
-            logger.info("Sending call. Callback URL: {}", statusCallbackUrl);
-            
             Map<String, String> data = new HashMap<>();
             data.put("From", fromNumber);
             data.put("To", toNumber);
             data.put("CallerId", authData.callerId());
-            data.put("StatusCallback", statusCallbackUrl);
-            data.put("StatusCallbackContentType", "application/json");
             data.put("Record", "true");
             String voiceUrl = authData.apiDomain() + "/v1/Accounts/" + authData.accountSid() + "/Calls/connect.json";
             String response = makeHttpRequest(voiceUrl, data, authData);
             logger.info("Voice call response: {}", response);
-            
-            // Save initial call data to database
-            try {
-                saveInitialVoiceCallback(response, authData.tokenMd5());
-            } catch (Exception e) {
-                logger.error("Error saving initial voice callback", e);
-            }
             
             return response;
         } catch (Exception e) {
@@ -238,8 +199,6 @@ public class ExotelService {
         try {
             String authHeader = getCurrentAuthHeader();
             AuthData authData = parseAuthHeader(authHeader);
-            String statusCallbackUrl = baseUrl + "/sms-status-callback/" + callbackId + "/" + authData.tokenMd5();
-            logger.info("Sending bulk SMS. Callback URL: {}", statusCallbackUrl);
             
             Map<String, Object> data = new HashMap<>();
             data.put("From", authData.fromNumber());
@@ -247,8 +206,6 @@ public class ExotelService {
                 data.put("To[" + i + "]", toNumbers.get(i));
             }
             data.put("Body", message);
-            data.put("StatusCallback", statusCallbackUrl);
-            data.put("StatusCallbackContentType", "application/json");
             String smsUrl = authData.apiDomain() + "/v1/Accounts/" + authData.accountSid() + "/Sms/send.json";
             String response = makeHttpRequest(smsUrl, data, authData);
             logger.info("Bulk SMS response: {}", response);
@@ -280,13 +237,9 @@ public class ExotelService {
         try {
             String authHeader = getCurrentAuthHeader();
             AuthData authData = parseAuthHeader(authHeader);
-            String statusCallbackUrl = baseUrl + "/sms-status-callback/" + callbackId + "/" + authData.tokenMd5();
-            logger.info("Sending dynamic bulk SMS. Callback URL: {}", statusCallbackUrl);
             
             Map<String, Object> data = new HashMap<>();
             data.put("From", authData.fromNumber());
-            data.put("StatusCallback", statusCallbackUrl);
-            data.put("StatusCallbackContentType", "application/json");
             
             // Add dynamic message data in Message[idx][key] format
             for (int idx = 0; idx < messages.size(); idx++) {
@@ -317,26 +270,15 @@ public class ExotelService {
         try {
             String authHeader = getCurrentAuthHeader();
             AuthData authData = parseAuthHeader(authHeader);
-            String statusCallbackUrl = baseUrl + "/call-status/" + callbackId + "/" + authData.tokenMd5();
-            logger.info("Sending call. Callback URL: {}", statusCallbackUrl);
-            
+            ExotelHostGuard.requireSafeId("appId", appId);
             Map<String, String> data = new HashMap<>();
             data.put("From", fromNumber);
             data.put("CallerId", authData.callerId());
-            data.put("StatusCallback", statusCallbackUrl);
             data.put("Url", authData.exotelPortalUrl() + "/" + authData.accountSid() + "/exoml/start_voice/" + appId);
-            data.put("StatusCallbackContentType", "application/json");
             data.put("Record", "true");
             String voiceUrl = authData.apiDomain() + "/v1/Accounts/" + authData.accountSid() + "/Calls/connect.json";
             String response = makeHttpRequest(voiceUrl, data, authData);
             logger.info("Call flow response: {}", response);
-            
-            // Save initial call data to database
-            try {
-                saveInitialVoiceCallback(response, authData.tokenMd5());
-            } catch (Exception e) {
-                logger.error("Error saving initial voice callback", e);
-            }
             
             return response;
         } catch (Exception e) {
@@ -358,7 +300,7 @@ public class ExotelService {
               + "Required: toNumber (E.164), streamUrl (public wss:// URL under 600 chars; add ?sample-rate=8000|16000|24000). "
               + "Optional (pass empty string to skip): callerId (ExoPhone; defaults to caller_id from credentials), "
               + "record ('true'/'false'), recordingChannels ('single'/'dual'), timeLimit (seconds, max 14400), customField, "
-              + "statusCallback (https URL; if empty, Exotel MCP stores status so exotel_voice_get_call_status_callbacks works), "
+              + "statusCallback (https URL of your own server for status events; status is also read live from Exotel), "
               + "statusCallbackEvents (comma list of answered,terminal,ringing; default terminal), streamName. "
               + "To use an App Bazaar flow with a Voicebot applet instead, call exotel_voice_connect_to_call_flow. "
               + "Returns the Exotel Call object; check it with exotel_voice_get_single_call_details. The call ends when the bot closes the socket.")
@@ -415,20 +357,10 @@ public class ExotelService {
                 data.put("StatusCallback", statusCallback.trim());
                 data.put("StatusCallbackEvents[]", events.isEmpty() ? List.of("terminal") : events);
                 data.put("StatusCallbackContentType", "application/json");
-            } else {
-                data.put("StatusCallback", baseUrl + "/call-status/" + callbackId + "/" + authData.tokenMd5());
-                data.put("StatusCallbackContentType", "application/json");
             }
             String voiceUrl = authData.apiDomain() + "/v1/Accounts/" + authData.accountSid() + "/Calls/connect.json";
             String response = makeHttpRequest(voiceUrl, data, authData);
             logger.info("Connect Voice AI response received");
-            if (!useOwnCallback) {
-                try {
-                    saveInitialVoiceCallback(response, authData.tokenMd5());
-                } catch (Exception e) {
-                    logger.error("Error saving initial voice callback", e);
-                }
-            }
             return response;
         } catch (Exception e) {
             logger.error("Error placing Connect Voice AI call", e);
@@ -446,34 +378,42 @@ public class ExotelService {
     }
     
     @Tool(name = "exotel_sms_get_delivery_status", 
-          description = "Fetch all SMS callback with status records from the database for the given user and phone number. Searches in to_number field with user_id security. Requires phone number. Authentication is handled automatically from the session.")
+          description = "Fetch the delivery status of SMS messages sent through this MCP to the given phone number, read live from Exotel's SMS API for your account (newest 20). Requires phone number. Authentication is handled automatically from the session.")
     public Map<String, Object> getSmsCallbacks(String phoneNumber) {
-        logger.info("Fetching SMS callbacks for phone number: {}", phoneNumber);
         try {
-            String authHeader = getCurrentAuthHeader();
-            AuthData authData = parseAuthHeader(authHeader);
-            String formattedNumber = formatPhoneNumberForQuery(phoneNumber);
-            String userId = authData.tokenMd5();
-            
-            logger.info("SMS search: formatted phone number='{}', user_id='{}'", formattedNumber, userId);
-            
-            // Use enhanced search that includes user_id for security
-            List<SmsCallback> callbacks = smsCallbackRepository.findByPhoneNumberAndUserId(formattedNumber, userId);
-            
-            logger.info("Found {} SMS callbacks for phone number: {}", callbacks.size(), formattedNumber);
+            AuthData authData = parseAuthHeader(getCurrentAuthHeader());
+            String formattedNumber = formatSearchNumber(phoneNumber);
+            // Exotel's SMS API cannot search by number, so the SmsSids come from this caller's own sends (MSG-2804)
+            List<SmsCallback> sent = smsCallbackRepository.findTop20ByUserIdAndToNumberOrderByIdDesc(authData.tokenMd5(), formattedNumber);
+            String messagesUrl = authData.apiDomain() + "/v1/Accounts/" + authData.accountSid() + "/SMS/Messages/";
+            List<Map<String, Object>> messages = new ArrayList<>();
+            int notFound = 0;
+            for (SmsCallback row : sent) {
+                String sid = row.getSmsSid();
+                if (!isSafeSid(sid)) {
+                    notFound++;
+                    continue;
+                }
+                JsonNode message = readJsonOrMissing(makeGetRequest(messagesUrl + sid + ".json", authData)).path("SMSMessage");
+                if (!message.isObject()) {
+                    notFound++; // Exotel answers "No matching results" with HTTP 200
+                    continue;
+                }
+                messages.add(objectMapper.convertValue(message, new com.fasterxml.jackson.core.type.TypeReference<Map<String, Object>>() {}));
+            }
             
             Map<String, Object> result = new HashMap<>();
-            result.put("status_data", callbacks);
+            result.put("status_data", messages);
             result.put("search_info", Map.of(
                 "phone_number", phoneNumber,
                 "formatted_number", formattedNumber,
-                "records_found", callbacks.size(),
-                "search_type", "SMS to_number with user_id security"
+                "records_found", messages.size(),
+                "not_found", notFound,
+                "search_type", "Live: Exotel SMS API, messages sent through this MCP from your account"
             ));
-            
             return result;
         } catch (Exception e) {
-            logger.error("Database error in getSmsCallbacks: {}", e.getMessage());
+            logger.error("Error in getSmsCallbacks: {}", e.getMessage());
             Map<String, Object> error = new HashMap<>();
             error.put("status_data", "Not found because " + e.getMessage());
             error.put("error_details", e.getClass().getSimpleName() + ": " + e.getMessage());
@@ -481,127 +421,49 @@ public class ExotelService {
         }
     }
     
+    // A stored SmsSid goes into a URL path, so only a safe id is looked up.
+    private static boolean isSafeSid(String sid) {
+        try {
+            ExotelHostGuard.requireSafeId("SmsSid", sid);
+            return true;
+        } catch (ExotelHostGuard.InvalidCredentialException e) {
+            return false;
+        }
+    }
+
+    // Parses an Exotel answer that may be plain text (e.g. "No matching results"); plain text reads as a missing node.
+    private JsonNode readJsonOrMissing(String body) {
+        try {
+            return objectMapper.readTree(body);
+        } catch (Exception e) {
+            return com.fasterxml.jackson.databind.node.MissingNode.getInstance();
+        }
+    }
+
     // HTTP endpoint method (uses session-based auth) - calls the Tool method
     public Map<String, Object> getVoiceCallCallbacksEndpoint(String toNumber) {
         return getVoiceCallCallbacks(toNumber);
     }
     
     @Tool(name = "exotel_voice_get_call_status_callbacks", 
-          description = "Fetch all voice call callback with status records from the database for the given phone number. Searches in BOTH to_number OR from_number with user_id security. Requires phone number. Authentication is handled automatically from the session.")
+          description = "Fetch the status of voice calls to or from the given phone number, read live from Exotel's Calls API for your account. Searches in BOTH To OR From. Requires phone number. Authentication is handled automatically from the session.")
     public Map<String, Object> getVoiceCallCallbacks(String phoneNumber) {
-        logger.info("=== ENHANCED VOICE CALLBACKS SEARCH ===");
-        logger.info("Input phoneNumber: '{}'", phoneNumber);
-        
         try {
-            String authHeader = getCurrentAuthHeader();
-            AuthData authData = parseAuthHeader(authHeader);
-            String formattedNumber = formatPhoneNumberForQuery(phoneNumber);
-            String userId = authData.tokenMd5();
-            
-            // Enhanced debugging logs
-            logger.info("Original phoneNumber: '{}'", phoneNumber);
-            logger.info("Formatted phoneNumber: '{}'", formattedNumber);
-            logger.info("UserID (tokenMd5): '{}'", userId);
-            logger.info("Executing enhanced query: SELECT * FROM voice_callbacks WHERE (to_number = '{}' OR from_number = '{}') AND user_id = '{}'", formattedNumber, formattedNumber, userId);
-            
-            // Execute the enhanced query that searches BOTH to_number OR from_number
-            logger.info("Executing enhanced search with parameters: phoneNumber='{}', userId='{}'", formattedNumber, userId);
-            List<VoiceCallback> callbacks = voiceCallbackRepository.findByPhoneNumberInToOrFromAndUserId(formattedNumber, userId);
-            logger.info("Enhanced search returned {} records", callbacks.size());
-            
-            // If no results, try debugging queries
-            if (callbacks.isEmpty()) {
-                logger.warn("No records found with exact match. Running diagnostic queries...");
-                
-                // Check total records in table
-                List<VoiceCallback> allRecords = voiceCallbackRepository.findAll();
-                logger.info("Total voice_callbacks records in database: {}", allRecords.size());
-                
-                // Show sample records for debugging
-                if (!allRecords.isEmpty()) {
-                    logger.info("Sample records from voice_callbacks table:");
-                    int sampleSize = Math.min(3, allRecords.size());
-                    for (int i = 0; i < sampleSize; i++) {
-                        VoiceCallback sample = allRecords.get(i);
-                        logger.info("  Record {}: to_number='{}', user_id='{}', call_sid='{}', status='{}'", 
-                                   i+1, sample.getToNumber(), sample.getUserId(), sample.getCallSid(), sample.getStatus());
-                    }
-                }
-                
-                // Try finding by to_number only using repository method
-                logger.info("Testing query with to_number only: '{}'", formattedNumber);
-                List<VoiceCallback> byToNumberOnly = voiceCallbackRepository.findByToNumberOnly(formattedNumber);
-                logger.info("Records with matching to_number '{}' (any user_id): {}", formattedNumber, byToNumberOnly.size());
-                
-                if (!byToNumberOnly.isEmpty()) {
-                    logger.info("Found records with matching to_number but different user_id:");
-                    for (VoiceCallback callback : byToNumberOnly) {
-                        logger.info("  - to_number='{}', user_id='{}', call_sid='{}'", 
-                                   callback.getToNumber(), callback.getUserId(), callback.getCallSid());
-                    }
-                }
-                
-                // Try finding by user_id only using repository method
-                logger.info("Testing query with user_id only: '{}'", userId);
-                List<VoiceCallback> byUserIdOnly = voiceCallbackRepository.findByUserIdOnly(userId);
-                logger.info("Records with matching user_id '{}' (any to_number): {}", userId, byUserIdOnly.size());
-                
-                if (!byUserIdOnly.isEmpty()) {
-                    logger.info("Found records with matching user_id but different to_number:");
-                    for (VoiceCallback callback : byUserIdOnly) {
-                        logger.info("  - to_number='{}', user_id='{}', call_sid='{}'", 
-                                   callback.getToNumber(), callback.getUserId(), callback.getCallSid());
-                    }
-                }
-                
-                // Show unique values for comparison
-                Set<String> uniqueToNumbers = allRecords.stream()
-                    .map(VoiceCallback::getToNumber)
-                    .filter(Objects::nonNull)
-                    .collect(Collectors.toSet());
-                logger.info("All unique to_numbers in database: {}", uniqueToNumbers);
-                
-                Set<String> uniqueUserIds = allRecords.stream()
-                    .map(VoiceCallback::getUserId)
-                    .filter(Objects::nonNull)
-                    .collect(Collectors.toSet());
-                logger.info("All unique user_ids in database: {}", uniqueUserIds);
-                
-                // Check for exact matches manually
-                boolean toNumberExists = uniqueToNumbers.contains(formattedNumber);
-                boolean userIdExists = uniqueUserIds.contains(userId);
-                logger.info("Manual verification: to_number '{}' exists={}, user_id '{}' exists={}", 
-                           formattedNumber, toNumberExists, userId, userIdExists);
-            } else {
-                logger.info("Successfully found {} voice callback records using enhanced search", callbacks.size());
-                // Log details of found records
-                if (!callbacks.isEmpty()) {
-                    logger.info("Found records breakdown:");
-                    for (VoiceCallback callback : callbacks) {
-                        String direction = formattedNumber.equals(callback.getToNumber()) ? "OUTGOING" : "INCOMING";
-                        logger.info("  - {} call: to_number='{}', from_number='{}', call_sid='{}', status='{}'", 
-                                   direction, callback.getToNumber(), callback.getFromNumber(), 
-                                   callback.getCallSid(), callback.getStatus());
-                    }
-                }
-            }
+            AuthData authData = parseAuthHeader(getCurrentAuthHeader());
+            String formattedNumber = formatSearchNumber(phoneNumber);
+            List<Map<String, Object>> calls = fetchCalls(authData, formattedNumber, "To", "From");
             
             Map<String, Object> result = new HashMap<>();
-            result.put("status_data", callbacks);
+            result.put("status_data", calls);
             result.put("search_info", Map.of(
                 "phone_number", phoneNumber,
                 "formatted_number", formattedNumber,
-                "user_id", userId,
-                "records_found", callbacks.size(),
-                "search_type", "Enhanced: to_number OR from_number with user_id security",
-                "sql_query", "WHERE (to_number = '" + formattedNumber + "' OR from_number = '" + formattedNumber + "') AND user_id = '" + userId + "'"
+                "records_found", calls.size(),
+                "search_type", "Live: Exotel Calls API, To OR From, your account"
             ));
-            
-            logger.info("Enhanced voice call search result: {} records", callbacks.size());
             return result;
-            
         } catch (Exception e) {
-            logger.error("Database error in getVoiceCallCallbacks: {}", e.getMessage(), e);
+            logger.error("Error in getVoiceCallCallbacks: {}", e.getMessage());
             Map<String, Object> error = new HashMap<>();
             error.put("status_data", "Not found because " + e.getMessage());
             error.put("error_details", e.getClass().getSimpleName() + ": " + e.getMessage());
@@ -609,6 +471,28 @@ public class ExotelService {
         }
     }
     
+    // Validates a caller-supplied number and formats it the way the store and the bulk tool did (digits only).
+    private String formatSearchNumber(String phoneNumber) {
+        return formatPhoneNumberForQuery(ExotelHostGuard.requirePhoneNumber("phoneNumber", phoneNumber));
+    }
+
+    // Lists the caller's own calls from Exotel's Calls API, one request per filter (To, From), merged by Sid.
+    private List<Map<String, Object>> fetchCalls(AuthData authData, String formattedNumber, String... filters) throws Exception {
+        String callsUrl = authData.apiDomain() + "/v1/Accounts/" + authData.accountSid() + "/Calls.json";
+        Map<String, Map<String, Object>> bySid = new LinkedHashMap<>();
+        for (String filter : filters) {
+            JsonNode calls = objectMapper.readTree(makeGetRequest(callsUrl + "?" + filter + "=" + formattedNumber, authData)).path("Calls");
+            if (!calls.isArray()) {
+                throw new IllegalStateException("Exotel Calls API returned no Calls list");
+            }
+            for (JsonNode call : calls) {
+                Map<String, Object> fields = objectMapper.convertValue(call, new com.fasterxml.jackson.core.type.TypeReference<Map<String, Object>>() {});
+                bySid.putIfAbsent(call.path("Sid").asText(String.valueOf(bySid.size())), fields);
+            }
+        }
+        return new ArrayList<>(bySid.values());
+    }
+
     // HTTP endpoint method (uses session-based auth) - calls the Tool method
     public String getBulkCallDetailsEndpoint(String fromNumber) {
         return getBulkCallDetails(fromNumber);
@@ -621,6 +505,7 @@ public class ExotelService {
         try {
             String authHeader = getCurrentAuthHeader();
             AuthData authData = parseAuthHeader(authHeader);
+            if (fromNumber != null) fromNumber = ExotelHostGuard.requirePhoneNumber("fromNumber", fromNumber);
             String bulkCallUrl = authData.apiDomain() + "/v1/Accounts/" + authData.accountSid() + "/Calls";
             String url = bulkCallUrl + "?From=0" + (fromNumber != null ? fromNumber.replace("+91", "") : "");
             
@@ -643,10 +528,11 @@ public class ExotelService {
         try {
             String authHeader = getCurrentAuthHeader();
             AuthData authData = parseAuthHeader(authHeader);
-            String numberMetaUrl = authData.apiDomain() + "/v1/Accounts/" + authData.accountSid() + "/Numbers/" + number;
+            String phoneNumber = ExotelHostGuard.requirePhoneNumber("number", number);
+            String numberMetaUrl = authData.apiDomain() + "/v1/Accounts/" + authData.accountSid() + "/Numbers/" + phoneNumber;
             
             // Use caching with 15-minute TTL for metadata
-            String cacheKey = "metadata:" + authData.accountSid() + ":" + number;
+            String cacheKey = metadataCacheKey(authData.apiDomain(), authData.accountSid(), phoneNumber);
             return getCachedMetadata(cacheKey, 
                 () -> makeGetRequest(numberMetaUrl, authData), 
                 15); // 15 minutes TTL
@@ -657,10 +543,14 @@ public class ExotelService {
         }
     }
     
+    /** Cache key for number metadata; includes the API host so a body fetched from one host is never served for another. */
+    static String metadataCacheKey(String apiDomain, String accountSid, String number) {
+        return "metadata:" + apiDomain + ":" + accountSid + ":" + number;
+    }
+
     // Helper method to parse authorization header
     private AuthData parseAuthHeader(String authHeader) throws Exception {
         logger.debug("=== AUTH HEADER PARSING DEBUG ===");
-        logger.debug("Raw Auth Header: {}", (authHeader));
         
         if (authHeader == null || authHeader.trim().isEmpty()) {
             logger.error("AUTH PARSING ERROR: Authorization header is null or empty");
@@ -685,12 +575,20 @@ public class ExotelService {
             
             String authType = authMap.getOrDefault("auth_type", "Basic");
             
+            // Caller-supplied host and path values must be Exotel-only and URL-safe (SL-3868).
+            // Same pin as the login check (ExotelHostGuard.requireApiHost); the pinned https://host is what gets used.
+            String apiDomain = authMap.containsKey("api_domain")
+                ? ExotelHostGuard.requireApiHost("api_domain", authMap.get("api_domain"))
+                : "https://api.exotel.com";
+            if (authMap.containsKey("exotel_portal_url")) ExotelHostGuard.requireAllowedBaseUrl("exotel_portal_url", authMap.get("exotel_portal_url"));
+            if (authMap.containsKey("account_sid")) ExotelHostGuard.requireSafeId("account_sid", authMap.get("account_sid"));
+
             AuthData authData = new AuthData(
                 token,
                 tokenMd5,
                 authMap.getOrDefault("from_number", "default_from"),
                 authMap.getOrDefault("caller_id", "default_caller"),
-                authMap.getOrDefault("api_domain", "https://api.exotel.com"),
+                apiDomain,
                 authMap.getOrDefault("account_sid", "default_account"),
                 authMap.getOrDefault("exotel_portal_url", "https://my.exotel.com"),
                 authType
@@ -700,6 +598,8 @@ public class ExotelService {
                         authData.fromNumber(), authData.callerId(), authData.apiDomain(), authData.accountSid());
             
             return authData;
+        } catch (ExotelHostGuard.InvalidCredentialException e) {
+            throw e;
         } catch (Exception e) {
             logger.error("AUTH PARSING ERROR: Error parsing auth header: {}", e.getMessage(), e);
             logger.debug("Falling back to default auth data due to parsing error");
@@ -737,12 +637,12 @@ public class ExotelService {
     }
     
     // Enhanced HTTP POST with retry mechanism and circuit breaker
-    private String makeHttpRequest(String url, Map<String, ?> data, AuthData authData) throws Exception {
+    String makeHttpRequest(String url, Map<String, ?> data, AuthData authData) throws Exception {
         return executeWithRetry(() -> performHttpRequest(url, data, authData, "POST"), 3);
     }
     
     // Enhanced HTTP GET with retry mechanism
-    private String makeGetRequest(String url, AuthData authData) throws Exception {
+    String makeGetRequest(String url, AuthData authData) throws Exception {
         return executeWithRetry(() -> performHttpRequest(url, null, authData, "GET"), 3);
     }
     
@@ -878,8 +778,9 @@ public class ExotelService {
             
             // Check for HTTP errors
             if (statusCode >= 400) {
+                // The query string can carry a searched phone number; keep it out of errors and logs (VO-6235)
                 String errorMessage = String.format("HTTP %d %s for %s %s", 
-                                                   statusCode, reasonPhrase, method, url);
+                                                   statusCode, reasonPhrase, method, url.split("\\?", 2)[0]);
                 if (statusCode >= 500) {
                     throw new RuntimeException("Server error: " + errorMessage);
                 } else {
@@ -1022,8 +923,8 @@ public class ExotelService {
     
     // Helper method to build form data
     /**
-     * application/x-www-form-urlencoded body. Keys and values are percent-encoded (a raw '+' in "+91…" would
-     * otherwise arrive as a space, and '&' in an SMS body or stream URL would split the field). Collection
+     * application/x-www-form-urlencoded body. Every key and value is percent-encoded, so a value cannot add
+     * parameters (VO-6235), a '+' in "+91…" is not read as a space, and '&' cannot split a field. Collection
      * values become repeated keys (e.g. StatusCallbackEvents[]=answered&StatusCallbackEvents[]=terminal).
      * Null values are skipped.
      */
@@ -1098,7 +999,7 @@ public class ExotelService {
                 String key = fieldNames.next();
                 String value = jsonNode.get(key).asText();
                     result.put(key, value);
-                    logger.debug("Parsed key-value: {} = {}", key, "token".equals(key) ? maskTokenForLogging(value) : value);
+                    logger.debug("Parsed key: {}", key); // MSG-2807: never log credential values
             }
             
             // Store the detected auth type
@@ -1106,14 +1007,6 @@ public class ExotelService {
             logger.debug("Auth type detected: {}", authType);
             
             logger.debug("Successfully parsed {} fields using JSON parser", result.size());
-            
-            // Log all parsed parameters for verification
-            if (!result.isEmpty()) {
-                logger.debug("Parsed parameters:");
-                result.forEach((key, value) -> {
-                    logger.debug("  {} = {}", key, "token".equals(key) ? maskTokenForLogging(value) : value);
-                });
-            }
             
             // If parsing failed, try basic authorization header
             if (result.isEmpty() && authHeader.startsWith("Basic ")) {
@@ -1144,7 +1037,9 @@ public class ExotelService {
             logger.debug("Final parsed result contains {} keys: {}", result.size(), result.keySet());
             
         } catch (Exception e) {
-            logger.warn("AUTH PARSING ERROR: Failed to parse auth header: {}, using fallback defaults", e.getMessage());
+            // MSG-2807: the parser's message can quote part of the header, so only its type is logged.
+            logger.warn("AUTH PARSING ERROR: Failed to parse auth header ({}), using fallback defaults",
+                    e.getClass().getSimpleName());
             // Fallback: use the header as token
             result.put("token", authHeader != null ? authHeader : "default_token");
             result.put("from_number", "default_from");
@@ -1158,96 +1053,14 @@ public class ExotelService {
         return result;
     }
     
-    // Session-based auth storage for MCP context
-    private final Map<String, String> sessionAuthHeaders = new HashMap<>();
-    private volatile String lastKnownAuthHeader = null;
-    
-    // Helper method to get current authorization header from request
+    /**
+     * The caller's Authorization header, taken only from the credentials AuthFilter verified for this
+     * request (MSG-2807). Null when there is no request context or the request was not verified, so
+     * parseAuthHeader fails with "Authorization header is required". Nothing is stored between requests,
+     * and no servlet session is created.
+     */
     private String getCurrentAuthHeader() {
-        String sessionId = getCurrentSessionId();
-        logger.debug("=== AUTH HEADER RETRIEVAL DEBUG ===");
-        logger.debug("Getting auth header for session: {}", sessionId);
-        logger.debug("Current session auth headers stored: {}", sessionAuthHeaders.keySet());
-        logger.debug("Last known auth header exists: {}", lastKnownAuthHeader != null ? "YES" : "NO");
-        
-        try {
-            // Try to get from HTTP request context first
-            ServletRequestAttributes requestAttributes = (ServletRequestAttributes) RequestContextHolder.currentRequestAttributes();
-            HttpServletRequest request = requestAttributes.getRequest();
-            String authHeader = request.getHeader("Authorization");
-            
-            logger.debug("HTTP Request context available - checking Authorization header");
-            logger.debug("Authorization header present: {}", authHeader != null ? "YES" : "NO");
-            
-            if (authHeader != null && !authHeader.trim().isEmpty()) {
-                logger.debug("Found Authorization header in HTTP request: {} (Session: {})", 
-                           maskAuthHeader(authHeader), sessionId);
-                // Store for this session
-                sessionAuthHeaders.put(sessionId, authHeader);
-                lastKnownAuthHeader = authHeader;
-                logger.debug("Stored auth header for session and updated lastKnownAuthHeader");
-                return authHeader;
-            } else {
-                logger.warn("AUTH RETRIEVAL WARNING: No Authorization header found in HTTP request (Session: {})", sessionId);
-            }
-        } catch (Exception e) {
-            logger.debug("No HTTP request context available (likely MCP call), checking session storage (Session: {}). Exception: {}", sessionId, e.getMessage());
-        }
-        
-        // Try to get from session storage
-        String storedAuthHeader = sessionAuthHeaders.get(sessionId);
-        logger.debug("Checking session storage for sessionId: {} -> Found: {}", sessionId, storedAuthHeader != null ? "YES" : "NO");
-        
-        if (storedAuthHeader != null) {
-            logger.debug("Using stored Authorization header for session: {} -> {}", 
-                       sessionId, maskAuthHeader(storedAuthHeader));
-            return storedAuthHeader;
-        }
-        
-        // Try alternative MCP session patterns
-        if (sessionId.startsWith("MCP-")) {
-            // Try global MCP key first
-            String globalMcpAuth = sessionAuthHeaders.get("MCP-GLOBAL");
-            if (globalMcpAuth != null) {
-                logger.info("Using global MCP auth for session: {}", sessionId);
-                return globalMcpAuth;
-            }
-            
-            // Try different thread-based patterns
-            for (String key : sessionAuthHeaders.keySet()) {
-                if (key.startsWith("MCP-")) {
-                    logger.info("Found alternative MCP session auth: {} for requested session: {}", 
-                               key, sessionId);
-                    return sessionAuthHeaders.get(key);
-                }
-            }
-        }
-        
-        // Try last known auth header
-        if (lastKnownAuthHeader != null) {
-            logger.info("Using last known Authorization header for session: {} -> {}", 
-                       sessionId, maskAuthHeader(lastKnownAuthHeader));
-            return lastKnownAuthHeader;
-        }
-        
-        logger.warn("No Authorization header available for session: {}, using default", sessionId);
-        return "default_auth_header";
-    }
-    
-    // Helper method to get current session ID
-    private String getCurrentSessionId() {
-        try {
-            ServletRequestAttributes requestAttributes = (ServletRequestAttributes) RequestContextHolder.currentRequestAttributes();
-            HttpServletRequest request = requestAttributes.getRequest();
-            String sessionId = request.getSession().getId();
-            logger.debug("HTTP Session ID: {}", sessionId);
-            return sessionId;
-        } catch (Exception e) {
-            // In MCP context, use thread name as session identifier
-            String threadSession = "MCP-" + Thread.currentThread().getId();
-            logger.debug("MCP Thread Session: {}", threadSession);
-            return threadSession;
-        }
+        return AuthContext.current().getRawHeader();
     }
     
     // Helper method to mask auth header for logging
@@ -1270,110 +1083,6 @@ public class ExotelService {
             return "***";
         }
         return token.substring(0, 6) + "***" + token.substring(token.length() - 4);
-    }
-    
-    // Helper method to get auth header for MCP calls
-    private String getAuthHeaderForMCP(String authToken) {
-        String sessionId = getCurrentSessionId();
-        logger.info("Getting auth header for MCP call (Session: {})", sessionId);
-        
-        if (authToken != null && !authToken.trim().isEmpty() && !authToken.equals("null")) {
-            logger.info("Using provided auth token for MCP call: {} (Session: {})", 
-                       maskAuthHeader(authToken), sessionId);
-            // Store this token for future use
-            sessionAuthHeaders.put(sessionId, authToken);
-            lastKnownAuthHeader = authToken;
-            return authToken;
-        }
-        
-        // Try fallback to existing logic
-        return getCurrentAuthHeader();
-    }
-    
-    // Public method to set auth header for session (for controller use)
-    public void setAuthHeaderForSession(String authHeader) {
-        String sessionId = getCurrentSessionId();
-        logger.debug("=== SETTING AUTH HEADER FOR SESSION DEBUG ===");
-        logger.debug("Setting Authorization header for session: {} -> {}", 
-                   sessionId, maskAuthHeader(authHeader));
-        logger.debug("Auth header length: {}", authHeader != null ? authHeader.length() : 0);
-        logger.debug("Session storage before: {}", sessionAuthHeaders.keySet());
-        
-        sessionAuthHeaders.put(sessionId, authHeader);
-        lastKnownAuthHeader = authHeader;
-        logger.debug("Updated lastKnownAuthHeader");
-        
-        // Also store with persistent MCP session key for thread-based sessions
-        String mcpSessionKey = "MCP-" + Thread.currentThread().getId();
-        sessionAuthHeaders.put(mcpSessionKey, authHeader);
-        logger.debug("Also storing auth header for MCP session key: {}", mcpSessionKey);
-        logger.debug("Session storage after: {}", sessionAuthHeaders.keySet());
-    }
-    
-    // Public method to set auth header for specific session key
-    public void setAuthHeaderForSessionKey(String sessionKey, String authHeader) {
-        logger.info("Setting Authorization header for session key: {} -> {}", 
-                   sessionKey, maskAuthHeader(authHeader));
-        sessionAuthHeaders.put(sessionKey, authHeader);
-        lastKnownAuthHeader = authHeader;
-    }
-    
-    // Method to update SMS callback from webhook (new signature)
-    public void saveSmsCallback(Map<String, String> callbackData, String userId) {
-        String smsSid = callbackData.get("SmsSid");
-        
-        logger.info("Processing SMS callback for SmsSid: {}", smsSid);
-        logger.info("SMS callback data: {}", callbackData);
-        
-        if (smsSid != null && !smsSid.isEmpty()) {
-            // Try to find existing callback by SmsSid
-            Optional<SmsCallback> existingCallback = smsCallbackRepository.findBySmsSid(smsSid);
-            
-            if (existingCallback.isPresent()) {
-                // Update existing callback
-                SmsCallback callback = existingCallback.get();
-                logger.info("Existing SMS callback found: true");
-                
-                // Update fields from callback data
-                callback.setStatus(cleanValue(callbackData.get("Status")));
-                callback.setDetailedStatus(cleanValue(callbackData.get("DetailedStatus")));
-                callback.setDetailedStatusCode(cleanValue(callbackData.get("DetailedStatusCode")));
-                callback.setSmsUnits(cleanValue(callbackData.get("SmsUnits")));
-                callback.setDateSent(cleanValue(callbackData.get("DateSent")));
-                
-                smsCallbackRepository.save(callback);
-                logger.info("Updated existing SMS callback with SmsSid: {}", smsSid);
-            } else {
-                // No existing record found - create initial record from callback data
-                logger.warn("No existing SMS callback found for SmsSid: {}, creating initial record from callback", smsSid);
-                createInitialSmsRecordFromCallback(callbackData, userId);
-            }
-        } else {
-            logger.error("SmsSid is null or empty in callback data");
-        }
-    }
-    
-    // Method to create initial SMS record from callback data (when no initial record exists)
-    private void createInitialSmsRecordFromCallback(Map<String, String> callbackData, String userId) {
-        String smsSid = callbackData.get("SmsSid");
-        logger.info("Creating initial SMS record from callback data for SmsSid: {}", smsSid);
-        
-        String toNumber = callbackData.get("To");
-        String formattedToNumber = formatPhoneNumberForQuery(toNumber);
-        logger.debug("SMS callback: original to_number='{}' -> formatted='{}'", toNumber, formattedToNumber);
-        
-        SmsCallback callback = new SmsCallback();
-        callback.setUserId(userId);
-        callback.setSmsSid(cleanValue(callbackData.get("SmsSid")));
-        callback.setToNumber(formattedToNumber);
-        callback.setStatus(cleanValue(callbackData.get("Status")));
-        callback.setDetailedStatus(cleanValue(callbackData.get("DetailedStatus")));
-        callback.setDetailedStatusCode(cleanValue(callbackData.get("DetailedStatusCode")));
-        callback.setSmsUnits(cleanValue(callbackData.get("SmsUnits")));
-        callback.setDateSent(cleanValue(callbackData.get("DateSent")));
-        
-        smsCallbackRepository.save(callback);
-        logger.info("Created initial SMS record from callback for SmsSid: {} with to_number: {}", smsSid, formattedToNumber);
     }
     
     // Method to save initial SMS callback from SMS response
@@ -1447,331 +1156,50 @@ public class ExotelService {
         }
     }
     
-    // Legacy method to save SMS callback (keep for backward compatibility)
-    public void saveSmsCallback(String smsSid, String toNumber, String status, String detailedStatus,
-                               String detailedStatusCode, String smsUnits, String dateSent, String userId) {
-        String formattedToNumber = formatPhoneNumberForQuery(toNumber);
-        logger.debug("Legacy SMS callback: original to_number='{}' -> formatted='{}'", toNumber, formattedToNumber);
-        
-        SmsCallback callback = new SmsCallback(userId, smsSid, formattedToNumber, status, 
-                                             detailedStatus, detailedStatusCode, smsUnits, dateSent);
-        smsCallbackRepository.save(callback);
-        logger.info("Saved legacy SMS callback with SmsSid: {} and to_number: {}", smsSid, formattedToNumber);
-    }
-    
-    // Method to save initial voice callback from call response
-    public void saveInitialVoiceCallback(String callResponse, String userId) {
-        try {
-            JsonNode jsonNode = objectMapper.readTree(callResponse);
-            JsonNode callNode = jsonNode.get("Call");
-            
-            if (callNode != null) {
-                String toNumber = callNode.has("To") ? callNode.get("To").asText() : "";
-                String formattedToNumber = formatPhoneNumberForQuery(toNumber);
-                String fromNumber = callNode.has("From") ? callNode.get("From").asText() : "";
-                String formattedFromNumber = formatPhoneNumberForQuery(fromNumber);
-                logger.debug("Initial voice callback: to_number '{}'->'{}', from_number '{}'->'{}' ", 
-                           toNumber, formattedToNumber, fromNumber, formattedFromNumber);
-                
-                VoiceCallback callback = new VoiceCallback(
-                    userId,
-                    callNode.has("Sid") ? callNode.get("Sid").asText() : "",
-                    callNode.has("ParentCallSid") ? callNode.get("ParentCallSid").asText() : "",
-                    callNode.has("DateCreated") ? callNode.get("DateCreated").asText() : "",
-                    callNode.has("DateUpdated") ? callNode.get("DateUpdated").asText() : "",
-                    callNode.has("AccountSid") ? callNode.get("AccountSid").asText() : "",
-                    formattedToNumber,
-                    formattedFromNumber,
-                    callNode.has("PhoneNumberSid") ? callNode.get("PhoneNumberSid").asText() : "",
-                    callNode.has("StartTime") ? callNode.get("StartTime").asText() : "",
-                    callNode.has("EndTime") ? callNode.get("EndTime").asText() : "",
-                    callNode.has("Duration") ? callNode.get("Duration").asText() : "",
-                    callNode.has("Price") ? callNode.get("Price").asText() : "",
-                    callNode.has("Direction") ? callNode.get("Direction").asText() : "",
-                    callNode.has("AnsweredBy") ? callNode.get("AnsweredBy").asText() : "",
-                    callNode.has("ForwardedFrom") ? callNode.get("ForwardedFrom").asText() : "",
-                    callNode.has("CallerName") ? callNode.get("CallerName").asText() : "",
-                    callNode.has("Uri") ? callNode.get("Uri").asText() : "",
-                    callNode.has("RecordingUrl") ? callNode.get("RecordingUrl").asText() : "",
-                    callNode.has("Sid") ? callNode.get("Sid").asText() : "", // Using Sid as CallSid
-                    callNode.has("Status") ? callNode.get("Status").asText() : ""
-                );
-                
-                voiceCallbackRepository.save(callback);
-                logger.info("Saved initial voice callback with CallSid: {}, to_number: {}, from_number: {}", 
-                           callback.getCallSid(), formattedToNumber, formattedFromNumber);
-            }
-        } catch (Exception e) {
-            logger.error("Error parsing and saving initial voice callback: {}", e.getMessage());
-        }
-    }
-    
-    // Method to update voice callback from webhook
-    public void saveVoiceCallback(Map<String, String> callbackData, String userId) {
-        String callSid = callbackData.get("CallSid");
-        
-        logger.info("Processing callback for CallSid: {}", callSid);
-        logger.info("Callback data: {}", callbackData);
-        
-        if (callSid != null && !callSid.isEmpty()) {
-            // Try to find existing callback by CallSid
-            Optional<VoiceCallback> existingCallback = voiceCallbackRepository.findByCallSid(callSid);
-            
-            logger.info("Existing callback found: {}", existingCallback.isPresent());
-            
-            if (existingCallback.isPresent()) {
-                // Update existing callback
-                VoiceCallback callback = existingCallback.get();
-                
-                // Update fields that might have changed
-                if (callbackData.containsKey("Status")) {
-                    callback.setStatus(cleanValue(callbackData.get("Status")));
-                }
-                if (callbackData.containsKey("RecordingUrl")) {
-                    callback.setRecordingUrl(cleanValue(callbackData.get("RecordingUrl")));
-                }
-                if (callbackData.containsKey("DateUpdated")) {
-                    callback.setDateUpdated(cleanValue(callbackData.get("DateUpdated")));
-                }
-                if (callbackData.containsKey("EndTime")) {
-                    callback.setEndTime(cleanValue(callbackData.get("EndTime")));
-                }
-                if (callbackData.containsKey("Duration")) {
-                    callback.setDuration(cleanValue(callbackData.get("Duration")));
-                }
-                if (callbackData.containsKey("Price")) {
-                    callback.setPrice(cleanValue(callbackData.get("Price")));
-                }
-                if (callbackData.containsKey("AnsweredBy")) {
-                    callback.setAnsweredBy(cleanValue(callbackData.get("AnsweredBy")));
-                }
-                
-                voiceCallbackRepository.save(callback);
-                logger.info("Updated existing voice callback with CallSid: {}", callSid);
-            } else {
-                // No existing record found - create initial record from callback data
-                logger.warn("No existing callback found for CallSid: {}, creating initial record from callback", callSid);
-                createInitialRecordFromCallback(callbackData, userId);
-            }
-        } else {
-            // Create new callback if no CallSid provided (fallback)
-            logger.warn("No CallSid provided in callback data, creating new record");
-            createNewVoiceCallback(callbackData, userId);
-        }
-    }
-    
-    // Method to create initial call record when call is first initiated
-    public void createInitialCallRecord(String callSid, String fromNumber, String toNumber, String userId) {
-        logger.info("Creating initial call record for CallSid: {}", callSid);
-        
-        // Check if record already exists
-        Optional<VoiceCallback> existingCallback = voiceCallbackRepository.findByCallSid(callSid);
-        if (existingCallback.isPresent()) {
-            logger.info("Initial record already exists for CallSid: {}", callSid);
-            return;
-        }
-        
-        // Create initial record with basic information
-        VoiceCallback initialCallback = new VoiceCallback();
-        initialCallback.setCallSid(callSid);
-        initialCallback.setFromNumber(fromNumber);
-        initialCallback.setToNumber(toNumber != null ? toNumber.replaceAll("\\D", "") : "");
-        initialCallback.setUserId(userId);
-        initialCallback.setStatus("initiated"); // Initial status
-        initialCallback.setDateCreated(java.time.Instant.now().toString());
-        initialCallback.setDateUpdated(java.time.Instant.now().toString());
-        
-        voiceCallbackRepository.save(initialCallback);
-        logger.info("Created initial call record for CallSid: {}", callSid);
-    }
-    
-    // Method to create initial record from callback data (when no initial record exists)
-    private void createInitialRecordFromCallback(Map<String, String> callbackData, String userId) {
-        String callSid = callbackData.get("CallSid");
-        logger.info("Creating initial record from callback data for CallSid: {}", callSid);
-        
-        String toNumber = callbackData.get("To");
-        String cleanToNumber = (toNumber != null) ? toNumber.replaceAll("\\D", "") : "";
-        
-        VoiceCallback callback = new VoiceCallback();
-        callback.setUserId(userId);
-        callback.setSid(cleanValue(callbackData.get("Sid")));
-        callback.setParentCallSid(cleanValue(callbackData.get("ParentCallSid")));
-        callback.setDateCreated(cleanValue(callbackData.get("DateCreated")));
-        callback.setDateUpdated(cleanValue(callbackData.get("DateUpdated")));
-        callback.setAccountSid(cleanValue(callbackData.get("AccountSid")));
-        callback.setToNumber(cleanToNumber);
-        callback.setFromNumber(cleanValue(callbackData.get("From")));
-        callback.setPhoneNumberSid(cleanValue(callbackData.get("PhoneNumberSid")));
-        callback.setStartTime(cleanValue(callbackData.get("StartTime")));
-        callback.setEndTime(cleanValue(callbackData.get("EndTime")));
-        callback.setDuration(cleanValue(callbackData.get("Duration")));
-        callback.setPrice(cleanValue(callbackData.get("Price")));
-        callback.setDirection(cleanValue(callbackData.get("Direction")));
-        callback.setAnsweredBy(cleanValue(callbackData.get("AnsweredBy")));
-        callback.setForwardedFrom(cleanValue(callbackData.get("ForwardedFrom")));
-        callback.setCallerName(cleanValue(callbackData.get("CallerName")));
-        callback.setUri(cleanValue(callbackData.get("Uri")));
-        callback.setRecordingUrl(cleanValue(callbackData.get("RecordingUrl")));
-        callback.setCallSid(callSid); // Use the original CallSid
-        callback.setStatus(cleanValue(callbackData.get("Status")));
-        
-        voiceCallbackRepository.save(callback);
-        logger.info("Created initial record from callback for CallSid: {}", callSid);
-    }
-    
-    // Helper method to create new voice callback
-    private void createNewVoiceCallback(Map<String, String> callbackData, String userId) {
-        String toNumber = callbackData.get("To");
-        String cleanToNumber = (toNumber != null) ? toNumber.replaceAll("\\D", "") : "";
-        
-        VoiceCallback callback = new VoiceCallback(
-            userId,
-            cleanValue(callbackData.get("Sid")),
-            cleanValue(callbackData.get("ParentCallSid")),
-            cleanValue(callbackData.get("DateCreated")),
-            cleanValue(callbackData.get("DateUpdated")),
-            cleanValue(callbackData.get("AccountSid")),
-            cleanToNumber,
-            cleanValue(callbackData.get("From")),
-            cleanValue(callbackData.get("PhoneNumberSid")),
-            cleanValue(callbackData.get("StartTime")),
-            cleanValue(callbackData.get("EndTime")),
-            cleanValue(callbackData.get("Duration")),
-            cleanValue(callbackData.get("Price")),
-            cleanValue(callbackData.get("Direction")),
-            cleanValue(callbackData.get("AnsweredBy")),
-            cleanValue(callbackData.get("ForwardedFrom")),
-            cleanValue(callbackData.get("CallerName")),
-            cleanValue(callbackData.get("Uri")),
-            cleanValue(callbackData.get("RecordingUrl")),
-            cleanValue(callbackData.get("CallSid")),
-            cleanValue(callbackData.get("Status"))
-        );
-        
-        voiceCallbackRepository.save(callback);
-    }
-    
-    // Helper method to clean values (remove array brackets)
-    private String cleanValue(String value) {
-        if (value == null) return "";
-        return value.replaceAll("^\\['|'\\]$", "");
-    }
-    
-    // @Tool(name = "checkCallRecord", description = "Check if a call record exists by CallSid and optionally create initial record")
-    // public String checkCallRecord(String callSid, String userId, boolean createIfMissing) {
-    //     logger.info("Checking call record for CallSid: {}", callSid);
-        
-    //     Optional<VoiceCallback> existingCallback = voiceCallbackRepository.findByCallSid(callSid);
-        
-    //     if (existingCallback.isPresent()) {
-    //         VoiceCallback callback = existingCallback.get();
-    //         return String.format("Record found for CallSid: %s, Status: %s, Created: %s, Updated: %s", 
-    //             callSid, callback.getStatus(), callback.getDateCreated(), callback.getDateUpdated());
-    //     } else {
-    //         if (createIfMissing) {
-    //             createInitialCallRecord(callSid, "", "", userId);
-    //             return String.format("No record found for CallSid: %s. Created initial record.", callSid);
-    //         } else {
-    //             return String.format("No record found for CallSid: %s", callSid);
-    //         }
-    //     }
-    // }
-    
-    // @Tool(name = "getRecentVoiceCallbacks", description = "Get recent voice callbacks for debugging (limited to 10 records)")
-    // public String getRecentVoiceCallbacks() {
-    //     List<VoiceCallback> allCallbacks = voiceCallbackRepository.findAll();
-    //     StringBuilder result = new StringBuilder();
-    //     result.append("Total records: ").append(allCallbacks.size()).append("\n");
-    //     result.append("Showing last 10 records:\n\n");
-        
-    //     // Limit to last 10 records to prevent buffer overflow
-    //     int startIndex = Math.max(0, allCallbacks.size() - 10);
-    //     List<VoiceCallback> recentCallbacks = allCallbacks.subList(startIndex, allCallbacks.size());
-        
-    //     for (VoiceCallback callback : recentCallbacks) {
-    //         result.append(String.format("CallSid: %s, Status: %s, From: %s, To: %s, Updated: %s\n",
-    //             callback.getCallSid(), callback.getStatus(), callback.getFromNumber(), 
-    //             callback.getToNumber(), callback.getDateUpdated()));
-    //     }
-        
-    //     return result.toString();
-    // }
-    
-    // @Tool(name = "getVoiceCallbackStats", description = "Count voice callbacks by status")
-    // public String getVoiceCallbackStats() {
-    //     List<VoiceCallback> allCallbacks = voiceCallbackRepository.findAll();
-    //     Map<String, Integer> statusCounts = new HashMap<>();
-        
-    //     for (VoiceCallback callback : allCallbacks) {
-    //         String status = callback.getStatus() != null ? callback.getStatus() : "unknown";
-    //         statusCounts.put(status, statusCounts.getOrDefault(status, 0) + 1);
-    //     }
-        
-    //     StringBuilder result = new StringBuilder();
-    //     result.append("Voice Callback Statistics:\n");
-    //     result.append("Total records: ").append(allCallbacks.size()).append("\n\n");
-    //     result.append("Status breakdown:\n");
-        
-    //     for (Map.Entry<String, Integer> entry : statusCounts.entrySet()) {
-    //         result.append(String.format("- %s: %d\n", entry.getKey(), entry.getValue()));
-    //     }
-        
-    //     return result.toString();
-    // }
-    
-    @Tool(name = "exotel_voice_search_callbacks_by_number", description = "Search voice callbacks by phone number in BOTH to_number OR from_number with user_id security (limited results)")
+    @Tool(name = "exotel_voice_search_callbacks_by_number", description = "Search your account's voice calls by phone number in BOTH To OR From, read live from Exotel (limited results)")
     public String searchVoiceCallbacksByNumber(String phoneNumber) {
         if (phoneNumber == null || phoneNumber.trim().isEmpty()) {
             return "Error: Phone number is required";
         }
         
         try {
-            String authHeader = getCurrentAuthHeader();
-            AuthData authData = parseAuthHeader(authHeader);
-            String formattedNumber = formatPhoneNumberForQuery(phoneNumber);
-            String userId = authData.tokenMd5();
-            
-            logger.info("Enhanced voice search: original='{}' -> formatted='{}', user_id='{}'", phoneNumber, formattedNumber, userId);
-            
-            // Use enhanced search that looks in BOTH to_number OR from_number with user_id security
-            List<VoiceCallback> callbacks = voiceCallbackRepository.findByPhoneNumberInToOrFromAndUserId(formattedNumber, userId);
+            AuthData authData = parseAuthHeader(getCurrentAuthHeader());
+            String formattedNumber = formatSearchNumber(phoneNumber);
+            List<Map<String, Object>> calls = fetchCalls(authData, formattedNumber, "To", "From");
         
             StringBuilder result = new StringBuilder();
-            result.append("Enhanced Search Results for Phone Number: ").append(phoneNumber).append("\n");
+            result.append("Search Results for Phone Number: ").append(phoneNumber).append("\n");
             result.append("Formatted Number: ").append(formattedNumber).append("\n");
-            result.append("Search Type: to_number OR from_number with user_id security\n");
-            result.append("Found ").append(callbacks.size()).append(" records\n\n");
-            
-            if (callbacks.isEmpty()) {
-                result.append("No voice callbacks found for this phone number.\n");
-                result.append("This could mean:\n");
-                result.append("- No calls made to/from this number with your auth token\n");
-                result.append("- Phone number format mismatch\n");
-                result.append("- Use debugVoiceCallbackQuery('").append(phoneNumber).append("') for detailed analysis\n");
+            result.append("Search Type: To OR From, live from Exotel for your account\n");
+            result.append("Found ").append(calls.size()).append(" records\n\n");
+
+            if (calls.isEmpty()) {
+                result.append("No voice calls found for this phone number.\n");
                 return result.toString();
             }
             
             // Limit to 5 records to prevent buffer overflow
-            int limit = Math.min(5, callbacks.size());
+            int limit = Math.min(5, calls.size());
             for (int i = 0; i < limit; i++) {
-                VoiceCallback callback = callbacks.get(i);
-                String direction = formattedNumber.equals(callback.getToNumber()) ? "OUTGOING" : "INCOMING";
+                Map<String, Object> call = calls.get(i);
+                // Exotel may return 0XXXXXXXXXX or +91XXXXXXXXXX; compare in the same normalised form
+                String direction = formattedNumber.equals(formatPhoneNumberForQuery(String.valueOf(call.get("To")))) ? "OUTGOING" : "INCOMING";
+                Object recording = call.get("RecordingUrl");
                 
                 result.append(String.format("=== Record %d (%s Call) ===\n", i+1, direction));
-                result.append(String.format("CallSid: %s\n", callback.getCallSid()));
-                result.append(String.format("Status: %s\n", callback.getStatus()));
-                result.append(String.format("From: %s\n", callback.getFromNumber()));
-                result.append(String.format("To: %s\n", callback.getToNumber()));
-                result.append(String.format("Date: %s\n", callback.getDateUpdated()));
+                result.append(String.format("CallSid: %s\n", call.get("Sid")));
+                result.append(String.format("Status: %s\n", call.get("Status")));
+                result.append(String.format("From: %s\n", call.get("From")));
+                result.append(String.format("To: %s\n", call.get("To")));
+                result.append(String.format("Date: %s\n", call.get("DateUpdated")));
                 result.append(String.format("Recording: %s\n", 
-                    callback.getRecordingUrl() != null ? "Available" : "Not available"));
+                    recording != null && !String.valueOf(recording).isEmpty() ? "Available" : "Not available"));
                 result.append("\n");
             }
             
-            if (callbacks.size() > 5) {
-                result.append("... and ").append(callbacks.size() - 5).append(" more records\n");
-                result.append("Use getVoiceCallCallbacks('").append(phoneNumber).append("') for complete list\n");
+            if (calls.size() > 5) {
+                result.append("... and ").append(calls.size() - 5).append(" more records\n");
+                result.append("Use exotel_voice_get_call_status_callbacks('").append(phoneNumber).append("') for complete list\n");
             }
             
             return result.toString();
@@ -1781,96 +1209,74 @@ public class ExotelService {
         }
     }
     
-    private static final java.util.regex.Pattern CALL_SID =
-        java.util.regex.Pattern.compile("^[A-Za-z0-9]{8,64}$");
-
-    @Tool(name = "exotel_voice_get_single_call_details",
-          description = "Get the current status and details of one call by its CallSid (status, from/to, start/end time, "
-              + "duration, price, recording URL). Reads live from the Exotel Calls API for the caller's own account. Read-only.")
+    @Tool(name = "exotel_voice_get_single_call_details", description = "Get detailed information for a specific CallSid in your account, read live from Exotel")
     public String getCallDetails(String callSid) {
         if (callSid == null || callSid.trim().isEmpty()) {
             return "Error: CallSid is required";
         }
-        String sid = callSid.trim();
-        if (!CALL_SID.matcher(sid).matches()) {
-            return "Error: CallSid must be 8-64 letters/digits";
-        }
-
-        AuthData authData;
+        
+        JsonNode call;
         try {
-            authData = parseAuthHeader(getCurrentAuthHeader());
+            ExotelHostGuard.requireSafeId("callSid", callSid);
+            AuthData authData = parseAuthHeader(getCurrentAuthHeader());
+            String url = authData.apiDomain() + "/v1/Accounts/" + authData.accountSid() + "/Calls/" + callSid + ".json";
+            String response;
+            try {
+                response = makeGetRequest(url, authData);
+            } catch (IllegalArgumentException e) {
+                // Exotel answers 404 (or 400) for a CallSid that is not in the caller's account; other 4xx are real errors
+                String message = String.valueOf(e.getMessage());
+                if (message.contains("HTTP 404") || message.contains("HTTP 400")) {
+                    return "No record found for CallSid: " + callSid;
+                }
+                return "Error: " + message;
+            }
+            call = objectMapper.readTree(response).path("Call");
         } catch (Exception e) {
-            return "Error: credentials missing or invalid: " + e.getMessage();
+            return "Error: " + e.getMessage();
         }
-
-        // Source of truth: Exotel's Calls API, called with the requester's own credentials,
-        // so the result is always current and always scoped to their account.
-        String liveError;
-        try {
-            String url = authData.apiDomain() + "/v1/Accounts/" + authData.accountSid() + "/Calls/" + sid + ".json";
-            return makeGetRequest(url, authData);
-        } catch (Exception e) {
-            liveError = String.valueOf(e.getMessage());
-            logger.warn("Live call lookup failed for {}: {}", sid, liveError);
+        if (call.isMissingNode() || call.isNull()) {
+            return "No record found for CallSid: " + callSid;
         }
-
-        // Fallback: the locally stored status-callback record, only if it belongs to this user.
-        Optional<VoiceCallback> callbackOpt = voiceCallbackRepository.findByCallSid(sid)
-            .filter(cb -> authData.tokenMd5().equals(cb.getUserId()));
-        if (!callbackOpt.isPresent()) {
-            return "No record found for CallSid: " + sid + " (Exotel Calls API: " + liveError + ")";
-        }
-
-        VoiceCallback callback = callbackOpt.get();
+        
         StringBuilder result = new StringBuilder();
-        result.append("(Exotel Calls API lookup failed: ").append(liveError)
-              .append("; showing the last status callback received, may be stale)\n");
-        result.append("Call Details for CallSid: ").append(sid).append("\n");
+        result.append("Call Details for CallSid: ").append(callSid).append("\n");
         result.append("=====================================\n");
-        result.append("Status: ").append(callback.getStatus()).append("\n");
-        result.append("From Number: ").append(callback.getFromNumber()).append("\n");
-        result.append("To Number: ").append(callback.getToNumber()).append("\n");
-        result.append("Start Time: ").append(callback.getStartTime()).append("\n");
-        result.append("End Time: ").append(callback.getEndTime()).append("\n");
-        result.append("Duration: ").append(callback.getDuration()).append("\n");
-        result.append("Direction: ").append(callback.getDirection()).append("\n");
-        result.append("Answered By: ").append(callback.getAnsweredBy()).append("\n");
-        result.append("Date Created: ").append(callback.getDateCreated()).append("\n");
-        result.append("Date Updated: ").append(callback.getDateUpdated()).append("\n");
-        result.append("Recording URL: ").append(callback.getRecordingUrl() != null ? callback.getRecordingUrl() : "Not available").append("\n");
-        result.append("Price: ").append(callback.getPrice()).append("\n");
+        result.append("Status: ").append(call.path("Status").asText()).append("\n");
+        result.append("From Number: ").append(call.path("From").asText()).append("\n");
+        result.append("To Number: ").append(call.path("To").asText()).append("\n");
+        result.append("Start Time: ").append(call.path("StartTime").asText()).append("\n");
+        result.append("End Time: ").append(call.path("EndTime").asText()).append("\n");
+        result.append("Duration: ").append(call.path("Duration").asText()).append("\n");
+        result.append("Direction: ").append(call.path("Direction").asText()).append("\n");
+        result.append("Answered By: ").append(call.path("AnsweredBy").asText()).append("\n");
+        result.append("Date Created: ").append(call.path("DateCreated").asText()).append("\n");
+        result.append("Date Updated: ").append(call.path("DateUpdated").asText()).append("\n");
+        String recording = call.path("RecordingUrl").asText();
+        result.append("Recording URL: ").append(recording.isEmpty() || "null".equals(recording) ? "Not available" : recording).append("\n");
+        result.append("Price: ").append(call.path("Price").asText()).append("\n");
         
         return result.toString();
     }
     
-    // Public method to get voice callbacks by from number with user_id security (for controller)
+    // Public method to get the caller's calls from a number, read live from Exotel (for controller)
     public Map<String, Object> getCallFlowCallbacks(String fromNumber) {
-        logger.info("Fetching call flow callbacks for from_number: {}", fromNumber);
         try {
-            String authHeader = getCurrentAuthHeader();
-            AuthData authData = parseAuthHeader(authHeader);
-            String formattedNumber = formatPhoneNumberForQuery(fromNumber);
-            String userId = authData.tokenMd5();
-            
-            logger.info("Call flow search: formatted from_number='{}', user_id='{}'", formattedNumber, userId);
-            
-            // Use enhanced search with user_id security for from_number
-            var callbacks = voiceCallbackRepository.findByFromNumberAndUserId(formattedNumber, userId);
+            AuthData authData = parseAuthHeader(getCurrentAuthHeader());
+            String formattedNumber = formatSearchNumber(fromNumber);
+            List<Map<String, Object>> calls = fetchCalls(authData, formattedNumber, "From");
             
             Map<String, Object> result = new HashMap<>();
-            result.put("status_data", callbacks);
+            result.put("status_data", calls);
             result.put("search_info", Map.of(
                 "from_number", fromNumber,
                 "formatted_number", formattedNumber,
-                "user_id", userId,
-                "records_found", callbacks.size(),
-                "search_type", "Call flow: from_number with user_id security"
+                "records_found", calls.size(),
+                "search_type", "Live: Exotel Calls API, From, your account"
             ));
-            
-            logger.info("Call flow data: {} records found", callbacks.size());
             return result;
         } catch (Exception e) {
-            logger.error("Database error in getCallFlowCallbacks: {}", e.getMessage());
+            logger.error("Error in getCallFlowCallbacks: {}", e.getMessage());
             Map<String, Object> error = new HashMap<>();
             error.put("status_data", "Not found because " + e.getMessage());
             error.put("error_details", e.getClass().getSimpleName() + ": " + e.getMessage());
