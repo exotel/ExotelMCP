@@ -49,7 +49,9 @@ async function create(flags) {
   const generationId = findKey(started, ['generation_id', 'generationId', 'id']);
   if (!generationId) throw new CliError('Bot creation started but no generation_id came back.', EXIT.ERROR, { response: started });
   if (!flags.wait) {
-    return out({ ok: true, generationId, next: `exotel voicebot create --status ${generationId}` }, `Bot generation started: ${generationId}. Re-run with --wait to wait for it.`);
+    // The generation status is a read-only MCP tool; `voicebot create` itself has no status option.
+    const next = `exotel mcp call exotel_voicebot_creation_status generationId=${generationId}`;
+    return out({ ok: true, generationId, next }, `Bot generation started: ${generationId}. Check it with: ${next}\n(or pass --wait next time to wait for it)`);
   }
   info(`Generating bot (${generationId})…`);
   const deadline = Date.now() + Number(flags.timeout || 240) * 1000;

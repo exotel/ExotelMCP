@@ -191,3 +191,35 @@ test('mcp proxy re-reads credentials per request: logout stops it, a new key swa
   creds.load = () => { throw new Error('half-written file'); };
   assert.strictEqual(current(), null, 'unreadable credentials count as logged out');
 });
+
+test('Windows: agents start the relay through cmd /c (exotel and npx are .cmd shims there)', () => {
+  const win = clients.proxyCommand('win32');
+  assert.strictEqual(win.command, 'cmd');
+  assert.deepStrictEqual(win.args.slice(0, 1), ['/c']);
+  assert.deepStrictEqual(win.args.slice(-2), ['mcp', 'proxy']);
+  const unix = clients.proxyCommand('linux');
+  assert.notStrictEqual(unix.command, 'cmd');
+  assert.deepStrictEqual(unix.args.slice(-2), ['mcp', 'proxy']);
+});
+
+test('voice-ai event handlers send actions only to plain leg SIDs, never a path taken from an event body', async () => {
+  const { legActor } = require('../lib/commands/voice-ai');
+  const sent = [];
+  const act = legActor({ account_sid: 'acct', token: 'dA==', api_domain: 'https://api.in.exotel.com' }, async (req) => { sent.push(req); return { ok: true, status: 200 }; });
+  for (const bad of ['../../../v2/accounts/acct/trunks', 'a/b', 'abc?x=1', '', undefined, 'x'.repeat(65)]) {
+    const r = await act(bad, '<Flow><Answer/></Flow>', 'answer');
+    assert.strictEqual(r.ok, false, `refused: ${bad}`);
+  }
+  assert.strictEqual(sent.length, 0, 'nothing was sent for a bad leg SID');
+  const r = await act('a1b2c3d4e5f6_leg-1', '<Flow><Answer/></Flow>', 'answer');
+  assert.strictEqual(r.status, 200);
+  assert.strictEqual(sent.length, 1);
+  assert.strictEqual(sent[0].url, 'https://cpaas-api.in.exotel.com/v2/accounts/acct/legs/a1b2c3d4e5f6_leg-1/actions');
+  assert.ok(sent[0].approved, 'sent as an approved action');
+});
+
+test('voicebot create without --wait points at a command that exists', () => {
+  const src = fs.readFileSync(path.join(__dirname, '..', 'lib', 'voicebot.js'), 'utf8');
+  assert.ok(!/voicebot create --status/.test(src), 'there is no `voicebot create --status`');
+  assert.match(src, /exotel mcp call exotel_voicebot_creation_status generationId=/);
+});

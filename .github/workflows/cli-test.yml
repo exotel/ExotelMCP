@@ -2,11 +2,14 @@
 name: cli-test
 
 on:
+  # Also the files the tests read: documented commands (docs, READMEs) and the server's copies of the templates.
   pull_request:
-    paths: ['cli/**', 'skills/**', '.github/workflows/cli-*.yml']
+    paths: ['cli/**', 'skills/**', 'docs/**', 'README.md', 'examples/exotel-voice-agent/README.md',
+            'src/main/resources/templates/**', '.github/workflows/cli-*.yml']
   push:
     branches: [main]
-    paths: ['cli/**', 'skills/**']
+    paths: ['cli/**', 'skills/**', 'docs/**', 'README.md', 'examples/exotel-voice-agent/README.md',
+            'src/main/resources/templates/**']
 
 permissions:
   contents: read
