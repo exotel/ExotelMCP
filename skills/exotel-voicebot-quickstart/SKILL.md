@@ -41,8 +41,7 @@ Returns `botId` when generation completes (usually under 2 minutes). If `botId` 
 
 Ask which number to call (any phone) and which ExoPhone to call from; the caller ID must be one of the
 account's ExoPhones (`exotel numbers list`), the saved default is used if they have no preference. The CLI
-checks `--caller-id` before dialling. For a call with a purpose (an offer, a delivery, a follow-up) add
-`--reason "<one sentence>"`: with memory on, the bot opens with it instead of asking how it can help.
+checks `--caller-id` before dialling.
 
 1. Caller ID: `exotel whoami` shows the saved caller ID; otherwise pick one from `exotel numbers list`.
 2. Ask: "I'll call <number> from <caller ID> with bot <name>. OK?" Wait for yes.
@@ -56,14 +55,13 @@ exotel voicebot call --bot-id <botId> --to <user number> --record --wait --yes -
 (MCP: `exotel_voicebot_place_call` with `toNumber`, `voiceBotId`, `callerId`, `customField: ""`,
 `record: true`, `statusCallback: ""`.)
 
-## 4. Read the result (one step)
+## 4. Read the transcript
 
 ```bash
-exotel voicebot result --call-sid <callSid> --json      # MCP: exotel_voicebot_call_result
+exotel voicebot transcript --call-sid <callSid> --json
 ```
 
-Duration, who hung up, the transcript as bot/caller lines and, if Memory is on, what it now knows. If it
-says no session yet, wait about 10 seconds and retry once. Show the user the conversation and point out
+If it says no session yet, wait about 10 seconds and retry once. Show the user the conversation and point out
 where the bot went off-brief, repeated itself, or missed information.
 
 ## 5. If the call failed or went wrong
@@ -82,14 +80,9 @@ answered but the onward connection failed, no speech, very short session, wrong 
   with `assistantId` = the bot ID). It updates every place the prompt lives. Do not use angle brackets in
   prompts (the VoiceBot API removes them). Change one thing per iteration.
 - Opening line: it plays before the AI replies, so keep it short and never ask for the caller's name there
-  ("Hi, this is City Dental."). With memory on, the AI greets returning callers by name in its first reply.
+  ("Hi, this is City Dental.").
 - Voice, ASR, VAD, greeting interruption: MCP `exotel_voicebot_update_config` with only the fields to change.
 - Call again (step 3, ask again) and compare transcripts.
-
-## Remember callers across calls
-
-`exotel voicebot memory on --bot-id <botId> --yes` (MCP: `exotel_voicebot_memory_enable`) gives the bot
-Exotel Memory in one step. See the `exotel-memory` skill.
 
 ## 7. Inbound: route a number to the bot (go-live)
 

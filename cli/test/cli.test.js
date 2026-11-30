@@ -193,21 +193,26 @@ test('mcp proxy re-reads credentials per request: logout stops it, a new key swa
   assert.strictEqual(current(), null, 'unreadable credentials count as logged out');
 });
 
-test('memory switches are on/off flags: =false really means false', () => {
-  const { parseArgs } = require('../bin/exotel.js');
-  for (const k of ['replace-existing', 'settled', 'keep-greeting', 'agents-only']) {
-    assert.strictEqual(parseArgs([`--${k}=false`]).flags[k], undefined, `--${k}=false`);
-    assert.strictEqual(parseArgs([`--${k}`]).flags[k], true, `--${k}`);
-    assert.strictEqual(parseArgs([`--${k}`, 'positional']).flags[k], true, `--${k} does not swallow the next word`);
-  }
+test('agents can ask for only the tools they need (toolsets); there is no memory toolset for now', () => {
+  const clients = require('../lib/clients');
+  assert.strictEqual(clients.normToolsets('voicebot, calls,memory,bogus'), 'voicebot,calls');
+  assert.strictEqual(clients.normToolsets(undefined), '');
+  const pc = clients.proxyCommand('voicebot,calls');
+  assert.deepStrictEqual(pc.args.slice(-2), ['--toolsets', 'voicebot,calls']);
+  assert.ok(!clients.proxyCommand().args.includes('--toolsets'));
 });
 
-test('closing the --reason note: failures are reported, success is quiet', async () => {
-  const { closeReasonNote } = require('../bin/exotel.js');
-  const run = (reply) => async () => { if (reply instanceof Error) throw reply; return reply; };
-  assert.strictEqual(await closeReasonNote('CA1', {}, run({ ok: true, data: { outboundReason: 'marked done' } })), null);
-  assert.strictEqual(await closeReasonNote('CA1', {}, run({ ok: true, data: {} })), null, 'no reason note: nothing to do');
-  assert.match(await closeReasonNote('CA1', {}, run(new Error('connection reset'))), /connection reset/);
-  assert.match(await closeReasonNote('CA1', {}, run({ ok: false, text: 'Error: 403' })), /403/);
-  assert.match(await closeReasonNote('CA1', {}, run({ ok: true, data: { outboundReason: 'not marked done: Error: 403' } })), /not marked done/);
+test('voicebot prompt is one MCP tool call (dry-run shows it); memory commands are gone', () => {
+  const { spawnSync } = require('child_process');
+  const bin = require('path').join(__dirname, '..', 'bin', 'exotel.js');
+  const env = { ...process.env, EXOTEL_AUTH_JSON: JSON.stringify({ token: Buffer.from('k:t').toString('base64'), account_sid: 'acme1', api_domain: 'https://api.in.exotel.com' }), EXOTEL_CONFIG_DIR: '/nonexistent' };
+  const run = (args) => spawnSync(process.execPath, [bin, ...args, '--json'], { env, input: '', encoding: 'utf8' });
+  const p = run(['voicebot', 'prompt', '--bot-id', '1333a954-b9d4-4458-b77b-a1ab91bf719b', '--text', 'You are a friendly receptionist for a clinic.', '--dry-run']);
+  assert.strictEqual(p.status, 0, p.stdout + p.stderr);
+  const j = JSON.parse(p.stdout);
+  assert.strictEqual(j.tool, 'exotel_voicebot_assistant_update_prompt');
+  assert.strictEqual(j.arguments.assistantId, '1333a954-b9d4-4458-b77b-a1ab91bf719b');
+  assert.notStrictEqual(run(['memory', 'get', '--phone', '+919876543210']).status, 0, 'no exotel memory command');
+  assert.notStrictEqual(run(['voicebot', 'memory', 'on', '--bot-id', 'abc']).status, 0, 'no voicebot memory');
 });
+
