@@ -56,3 +56,46 @@ test('voice-ai --via legs asks for a bot: --stream-url or --bot-id', () => {
   assert.notStrictEqual(r.status, 0);
   assert.match(r.stdout + r.stderr, /--bot-id/);
 });
+
+// ---- followByPolling: rate limit, permanent errors, lost connection (no network: send/sleep are fakes)
+const { followByPolling, POLL_MS } = require('../lib/commands/voice-ai');
+const fakeAuth = { account_sid: 'acme1', api_key: 'KEYabcdef012345', api_token: 'TESTTOKEN0123456789abcdef', region: 'in' };
+const events = (...names) => ({ ok: true, status: 200, data: { response: { data: { external_events: names.map((n, i) => ({ event_info: { event_name: n }, date_created: `2026-11-11T05:04:2${i}Z` })) } } } });
+const quietly = async (fn) => { const w = process.stderr.write; process.stderr.write = () => true; const o = process.stdout.write; process.stdout.write = () => true; try { return await fn(); } finally { process.stderr.write = w; process.stdout.write = o; process.exitCode = 0; } };
+const follow = (replies) => {
+  let i = 0;
+  const sleeps = [];
+  const send = async () => { const r = replies[Math.min(i++, replies.length - 1)]; if (r instanceof Error) throw r; return r; };
+  const act = async () => ({ ok: true, status: 202, data: { response: { data: {} } } });
+  return quietly(() => followByPolling(fakeAuth, 'LEG1', { act, streamXml: '<Flow/>', flags: { 'wait-timeout': 5, json: true }, send, sleep: async (ms) => { sleeps.push(ms); }, pollMs: 1 }))
+    .then((r) => ({ r, calls: i, sleeps }));
+};
+
+test('legs polling: at most ~60 event reads a minute (account limit 100/min)', () => {
+  assert.ok(60000 / POLL_MS <= 60, `POLL_MS=${POLL_MS}`);
+});
+
+test('legs polling: 403 stops at once with the API error and keeps the leg', async () => {
+  const { r, calls } = await follow([{ ok: false, status: 403, data: { response: { error_data: { message: 'Forbidden' } } } }]);
+  assert.strictEqual(calls, 1, '403 is not retried');
+  assert.strictEqual(r.leg, 'LEG1');
+  assert.match(r.error, /403.*Forbidden/);
+});
+
+test('legs polling: 429 backs off and keeps following the call', async () => {
+  const { r, sleeps } = await follow([{ ok: false, status: 429, data: {} }, events('leg_answered'), events('leg_answered', 'stream_started')]);
+  assert.strictEqual(r.botConnected, true, JSON.stringify(r));
+  assert.ok(sleeps[0] >= 500, `backoff after 429: ${sleeps}`);
+  assert.strictEqual(r.error, undefined);
+});
+
+test('legs polling: a lost connection after the dial keeps the leg SID', async () => {
+  const { r } = await follow([new Error('socket hang up')]);
+  assert.strictEqual(r.leg, 'LEG1');
+  assert.match(r.error, /socket hang up/);
+});
+
+test('npm test runs every test file', () => {
+  const script = require('../package.json').scripts.test;
+  for (const f of fs.readdirSync(path.join(__dirname)).filter((n) => n.endsWith('.test.js'))) assert.ok(script.includes(`test/${f}`), `${f} is missing from npm test`);
+});

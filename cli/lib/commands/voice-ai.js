@@ -166,9 +166,12 @@ async function botStreamUrl(a, flags) {
 
 const POLL_EVENTS_URL = 'https://mcp.exotel.com/legs/events';
 const ENDED = /^(leg_terminated|leg_failed_to_create|leg_failed|leg_disconnected|leg_completed)$/;
+// Event-history polling: about 60 reads a minute at most, inside Exotel's default 100/min account limit.
+const POLL_MS = 1000;
+const MAX_BACKOFF_MS = 8000;
 
 /** Outbound without an event server: watch the leg's event history, act on leg_answered (about 0.5 s behind the event). */
-async function followByPolling(a, legSid, { act, streamXml, flags }) {
+async function followByPolling(a, legSid, { act, streamXml, flags, send = (req) => rest.send(req), sleep = (ms) => new Promise((res) => setTimeout(res, ms)), pollMs = POLL_MS }) {
   const P = `/v2/accounts/{sid}/legs/${legSid}/external_events`;
   const seen = new Map();
   const timeline = [];
@@ -176,9 +179,25 @@ async function followByPolling(a, legSid, { act, streamXml, flags }) {
   let streamBy = Infinity;
   let sent = false;
   let startStreamAt = null;
+  let error = null;
+  let wait = pollMs;
   info(`Leg ${legSid} created; following its events (no event server needed)…`);
+  try {
   while (Date.now() < deadline && Date.now() < streamBy) {
-    const r = await rest.send(rest.buildRequest(a, { host: 'cpaas', path: P }));
+    const r = await send(rest.buildRequest(a, { host: 'cpaas', path: P }));
+    if (r.status === 429 || r.status >= 500) {
+      // Throttled or a passing server error: wait longer each time and keep following the call.
+      wait = Math.min(Math.max(wait, 250) * 2, MAX_BACKOFF_MS);
+      info(`  (HTTP ${r.status} reading events; retrying in ${Math.round(wait / 1000)} s)`);
+      await sleep(wait);
+      continue;
+    }
+    if (!r.ok && r.status !== 404) {
+      // 404 is expected for about a second after the dial; 401, 403 and other errors will not fix themselves.
+      error = `Reading the call's events failed: HTTP ${r.status} ${apiMessage(r)}`.trim();
+      break;
+    }
+    wait = pollMs;
     const list = (r.ok && r.data && r.data.response && r.data.response.data && r.data.response.data.external_events) || [];
     for (const e of list) {
       const name = e.event_info && e.event_info.event_name;
@@ -192,26 +211,40 @@ async function followByPolling(a, legSid, { act, streamXml, flags }) {
       // StartStream first: a Say sent before it delayed the bot by about 2 s on live calls.
       const s = await act(legSid, streamXml, 'start-stream');
       timeline.push({ action: 'StartStream', status: s.status });
-      if (!s.ok) break;
+      if (!s.ok) { error = `StartStream failed: HTTP ${s.status} ${apiMessage(s)}`.trim(); break; }
       const created = s.data && s.data.response && s.data.response.data && s.data.response.data.created_at;
       startStreamAt = created ? Date.parse(String(created).replace(/^(\S+) (\S+) \+0000 UTC$/, '$1T$2Z')) : null;
       streamBy = Date.now() + 12000;
     }
     if (seen.has('stream_started') || [...seen.keys()].some((n) => ENDED.test(n))) break;
-    await new Promise((res) => setTimeout(res, 100));
+    await sleep(pollMs);
+  }
+  } catch (e) {
+    // The call was placed: keep the leg SID so it can be checked or hung up.
+    error = `Lost contact with the Legs API while following the call (${e.message}); it may still be live`;
   }
   const streamed = seen.has('stream_started');
   const answered = seen.has('leg_answered') ? Date.parse(seen.get('leg_answered')) : null;
   const ms = streamed && answered ? Date.parse(seen.get('stream_started')) - answered : null;
   const toStart = answered && startStreamAt && !Number.isNaN(startStreamAt) ? startStreamAt - answered : null;
-  out({ ok: streamed, leg: legSid, answered: !!answered, botConnected: streamed, answerToStartStreamMs: toStart, answerToBotMs: ms, timeline },
-    () => `${streamed ? '✔ Bot connected' : answered ? '✘ Answered, but the bot did not connect' : '✘ Not answered'} (leg ${legSid}`
+  const result = { ok: streamed, leg: legSid, answered: !!answered, botConnected: streamed, answerToStartStreamMs: toStart, answerToBotMs: ms, timeline };
+  if (error) result.error = error;
+  out(result,
+    () => `${streamed ? '✔ Bot connected' : error ? `✘ ${error}` : answered ? '✘ Answered, but the bot did not connect' : '✘ Not answered'} (leg ${legSid}`
       + `${toStart !== null ? `; StartStream ${toStart} ms after answer` : ''}${ms !== null ? `; bot on ${ms} ms after answer` : ''})\n`
       + timeline.map((t) => (t.action ? `    → ${t.action} ${t.status}` : `  ${String(t.at).slice(11, 23)} ${t.event}`)).join('\n')
       + `\n  Follow it: exotel leg get --leg-sid ${legSid}   End it: exotel leg hangup --leg-sid ${legSid}`);
   if (toStart !== null && toStart > 700) info('Note: without an event server the CLI sees leg_answered 1-5 s late (the event history lags). '
     + 'For StartStream within 700 ms of the answer use your own endpoint: --events https://<public>/ --listen <port>.');
   if (!streamed) process.exitCode = EXIT.ERROR;
+  return result;
+}
+
+/** The API's own error message, if the reply has one. */
+function apiMessage(r) {
+  const d = r && r.data;
+  const m = d && ((d.response && d.response.error_data && (d.response.error_data.message || d.response.error_data.description)) || d.message);
+  return m ? `(${m})` : '';
 }
 
 async function voiceAiInbound(flags) {
@@ -329,4 +362,4 @@ async function voiceAi(sub, flags) {
   return res;
 }
 
-module.exports = { voiceAi, VOICE_AI_USAGE };
+module.exports = { voiceAi, VOICE_AI_USAGE, followByPolling, POLL_MS };
