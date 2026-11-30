@@ -14,4 +14,13 @@ class VoiceBotAdminToolsTest {
         assertEquals("transfer agent", p.apply("transfer agent", "main", 1), "other agents keep their own prompt");
         assertEquals("NEW", p.apply("main", "main", 2), "an agent that shares the main prompt changes too");
     }
+
+    @Test
+    void stableAgentsFallBackToTheStableVersion() throws Exception {
+        com.fasterxml.jackson.databind.ObjectMapper om = new com.fasterxml.jackson.databind.ObjectMapper();
+        var top = om.readTree("{\"agents\":[{\"instruction\":\"top\"}]}");
+        assertEquals("top", VoiceBotAdminTools.stableAgents(top).get(0).path("instruction").asText());
+        var nested = om.readTree("{\"stable_version\":\"v3\",\"agents\":[],\"versions\":{\"v3\":{\"agents\":[{\"instruction\":\"nested\"}]}}}");
+        assertEquals("nested", VoiceBotAdminTools.stableAgents(nested).get(0).path("instruction").asText());
+    }
 }

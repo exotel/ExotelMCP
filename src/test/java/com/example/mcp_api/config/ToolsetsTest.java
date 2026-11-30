@@ -14,12 +14,11 @@ class ToolsetsTest {
     }
 
     @Test
-    void voicebotAndMemoryGetOnlyTheirTools() {
-        Set<String> sets = StreamableHttpConfig.parseToolsets("voicebot, memory");
-        assertEquals(Set.of("memory", "voicebot"), sets);
+    void voicebotAndCallsGetOnlyTheirTools() {
+        Set<String> sets = StreamableHttpConfig.parseToolsets("voicebot, calls");
+        assertEquals(Set.of("calls", "voicebot"), sets);
         assertTrue(StreamableHttpConfig.inToolsets("exotel_voicebot_place_call", sets));
-        assertTrue(StreamableHttpConfig.inToolsets("exotel_memory_get", sets));
-        assertTrue(StreamableHttpConfig.inToolsets("exotel_voicebot_call_result", sets));
+        assertTrue(StreamableHttpConfig.inToolsets("exotel_connect_voice_ai", sets));
         assertTrue(StreamableHttpConfig.inToolsets("exotel_setup_guide", sets));
         assertFalse(StreamableHttpConfig.inToolsets("exotel_cqa_list_profiles", sets));
         assertFalse(StreamableHttpConfig.inToolsets("exotel_aiassist_list_assistants", sets));
@@ -30,6 +29,7 @@ class ToolsetsTest {
     @Test
     void unknownToolsetsAreIgnored() {
         assertEquals(Set.of("calls"), StreamableHttpConfig.parseToolsets("calls,nonsense"));
+        assertTrue(StreamableHttpConfig.parseToolsets("memory").isEmpty(), "no Memory toolset for now");
         assertTrue(StreamableHttpConfig.parseToolsets(null).isEmpty());
     }
 }
