@@ -196,6 +196,8 @@ async function call(p, flags) {
 async function result(p, flags, { poll = false } = {}) {
   const id = flags.id && flags.id !== true ? String(flags.id) : '';
   if (!id) throw new CliError('Pass --id <conversation_id | execution_id>.', EXIT.USAGE);
+  // The id goes into the URL path: letters, digits, _ and - only, so '..' or '/' can't reach another endpoint.
+  if (!/^[A-Za-z0-9_-]{1,128}$/.test(id)) throw new CliError('--id has invalid characters (letters, digits, _ and - only).', EXIT.USAGE);
   const deadline = Date.now() + Number(flags['wait-timeout'] || 300) * 1000;
   let d;
   const t0 = Date.now();

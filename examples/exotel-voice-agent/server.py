@@ -439,10 +439,15 @@ async def handler(ws):
 
 
 async def main():
+    global OPENAI_API_KEY
     if not BOT_TOKEN and not (ALLOW_NO_TOKEN and HOST in ("127.0.0.1", "localhost")):
         raise SystemExit("BOT_TOKEN is required: anyone who finds your bot URL could otherwise use your OpenAI account.\n"
                          "Set BOT_TOKEN to a long random value and add ?token=<BOT_TOKEN> to the stream URL you give Exotel.\n"
                          "(./start.sh generates one for you.)")
+    if not BOT_TOKEN and OPENAI_API_KEY:
+        # ALLOW_NO_TOKEN is for the echo route only: a tunnel to 127.0.0.1 would otherwise expose the OpenAI key.
+        log.warning("No BOT_TOKEN: AI routes are off, every path is echo. Set BOT_TOKEN to use OpenAI.")
+        OPENAI_API_KEY = ""
     if WEBHOOK_URL and not (WEBHOOK_URL.startswith("https://") or urlparse(WEBHOOK_URL).hostname in ("127.0.0.1", "localhost")):
         raise SystemExit("WEBHOOK_URL must be https:// (it carries callers' personal data).")
     mode = "OpenAI Realtime + echo" if OPENAI_API_KEY else "echo only (set OPENAI_API_KEY for AI)"

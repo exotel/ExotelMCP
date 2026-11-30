@@ -138,7 +138,13 @@ test('token appears in exactly one place: install writes none; logout removes en
   for (const k of Object.keys(env)) if (/^EXOTEL_/.test(k) && k !== 'EXOTEL_CONFIG_DIR') delete env[k];
   delete env.CODEX_HOME; // set by another test; this one uses the sandbox home
   const bin = path.join(__dirname, '..', 'bin', 'exotel.js');
-  const run = (args, input) => spawnSync(process.execPath, [bin, ...args, '--json'], { env, input: input || '', encoding: 'utf8' });
+  const project = path.join(home, 'project');
+  fs.mkdirSync(project, { recursive: true });
+  const run = (args, input) => spawnSync(process.execPath, [bin, ...args, '--json'], { env, cwd: project, input: input || '', encoding: 'utf8' });
+  // Every file in the sandbox (home and the project folder) except the one credentials file.
+  const walk = (d) => fs.readdirSync(d, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(path.join(d, e.name)) : [path.join(d, e.name)]));
+  const leaks = (secrets) => walk(home).filter((f) => !f.endsWith(path.join('exotel', 'credentials.json')))
+    .filter((f) => { const t = fs.readFileSync(f, 'utf8'); return secrets.some((x) => t.includes(x)); });
   fs.mkdirSync(path.join(home, '.cursor'), { recursive: true });
   fs.mkdirSync(path.join(home, '.codex'), { recursive: true });
   assert.strictEqual(run(['login', '--account-sid', 'acme1', '--api-key', 'KEYabcdef012345', '--region', 'in', '--api-token-stdin', '--no-verify'], 'TESTTOKEN0123456789abcdef').status, 0);
@@ -151,12 +157,21 @@ test('token appears in exactly one place: install writes none; logout removes en
     assert.match(t, /proxy/);
     assert.ok(!t.includes('TESTTOKEN') && !t.includes(b64) && !t.includes('KEYabcdef'), `${f} must not contain credentials`);
   }
+  // Re-runs (--force makes timestamped backups) and project scope (files in the project folder) add no copy either.
+  assert.strictEqual(run(['mcp', 'install', '--client', 'cursor,codex', '--force']).status, 0);
+  assert.strictEqual(run(['mcp', 'install', '--client', 'cursor', '--scope', 'project']).status, 0);
+  assert.ok(fs.existsSync(path.join(project, '.cursor', 'mcp.json')));
+  assert.deepStrictEqual(leaks(['TESTTOKEN0123456789abcdef', b64]).filter((f) => f !== oldBackup), [], 'only credentials.json holds the token');
+  const credFile = path.join(home, '.config', 'exotel', 'credentials.json');
+  if (process.platform !== 'win32') assert.strictEqual(fs.statSync(credFile).mode & 0o777, 0o600);
   const lo = JSON.parse(run(['logout']).stdout);
   assert.strictEqual(lo.removed, true);
   assert.ok(!fs.existsSync(path.join(home, '.config', 'exotel', 'credentials.json')));
   assert.ok(!fs.readFileSync(path.join(home, '.cursor', 'mcp.json'), 'utf8').includes('"exotel"'));
   assert.ok(!fs.readFileSync(path.join(home, '.codex', 'config.toml'), 'utf8').includes('mcp_servers.exotel'));
   assert.ok(!fs.readFileSync(oldBackup, 'utf8').includes(b64), 'old backup must be scrubbed');
+  assert.deepStrictEqual(leaks(['TESTTOKEN0123456789abcdef', b64]), [], 'after logout no copy of the token is left anywhere');
+  assert.ok(!fs.readFileSync(path.join(project, '.cursor', 'mcp.json'), 'utf8').includes('"exotel"'), 'project-scope entry removed');
 });
 
 test('tomlString escapes single quotes', () => {

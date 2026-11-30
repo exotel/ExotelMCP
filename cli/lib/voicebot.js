@@ -146,7 +146,7 @@ async function findConversation(a, callSid, { pages = 6, pageSize = 50 } = {}) {
 }
 
 async function getTranscript(a, sessionId) {
-  const r = await rest.send(rest.buildRequest(a, { host: 'voicebot', path: `/v2/accounts/{sid}/voicebot-conversations/${encodeURIComponent(sessionId)}`, query: { fields: 'transcript' } }));
+  const r = await rest.send(rest.buildRequest(a, { host: 'voicebot', path: `/v2/accounts/{sid}/voicebot-conversations/${rest.seg(sessionId, 'session')}`, query: { fields: 'transcript' } }));
   if (!r.ok) throw new CliError(`Transcript lookup returned HTTP ${r.status}`, EXIT.ERROR, { data: r.data });
   const turns = [];
   const walk = (o) => {
