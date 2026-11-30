@@ -217,16 +217,12 @@ test('agents can ask for only the tools they need (toolsets); there is no memory
   assert.ok(!clients.proxyCommand().args.includes('--toolsets'));
 });
 
-test('voicebot prompt is one MCP tool call (dry-run shows it); memory commands are gone', () => {
+test('no voicebot prompt command (its MCP tool left main in CV-2864); memory commands are gone', () => {
   const { spawnSync } = require('child_process');
   const bin = require('path').join(__dirname, '..', 'bin', 'exotel.js');
   const env = { ...process.env, EXOTEL_AUTH_JSON: JSON.stringify({ token: Buffer.from('k:t').toString('base64'), account_sid: 'acme1', api_domain: 'https://api.in.exotel.com' }), EXOTEL_CONFIG_DIR: '/nonexistent' };
   const run = (args) => spawnSync(process.execPath, [bin, ...args, '--json'], { env, input: '', encoding: 'utf8' });
-  const p = run(['voicebot', 'prompt', '--bot-id', '1333a954-b9d4-4458-b77b-a1ab91bf719b', '--text', 'You are a friendly receptionist for a clinic.', '--dry-run']);
-  assert.strictEqual(p.status, 0, p.stdout + p.stderr);
-  const j = JSON.parse(p.stdout);
-  assert.strictEqual(j.tool, 'exotel_voicebot_assistant_update_prompt');
-  assert.strictEqual(j.arguments.assistantId, '1333a954-b9d4-4458-b77b-a1ab91bf719b');
+  assert.notStrictEqual(run(['voicebot', 'prompt', '--bot-id', '1333a954-b9d4-4458-b77b-a1ab91bf719b', '--text', 'You are a friendly receptionist for a clinic.', '--dry-run']).status, 0, 'no voicebot prompt');
   assert.notStrictEqual(run(['memory', 'get', '--phone', '+919876543210']).status, 0, 'no exotel memory command');
   assert.notStrictEqual(run(['voicebot', 'memory', 'on', '--bot-id', 'abc']).status, 0, 'no voicebot memory');
 });
