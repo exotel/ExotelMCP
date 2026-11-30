@@ -414,6 +414,7 @@ public class ExotelService {
             if (useOwnCallback) {
                 data.put("StatusCallback", statusCallback.trim());
                 data.put("StatusCallbackEvents[]", events.isEmpty() ? List.of("terminal") : events);
+                data.put("StatusCallbackContentType", "application/json");
             } else {
                 data.put("StatusCallback", baseUrl + "/call-status/" + callbackId + "/" + authData.tokenMd5());
                 data.put("StatusCallbackContentType", "application/json");

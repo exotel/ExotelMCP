@@ -131,6 +131,17 @@ if (!TOKEN && !BASIC_USER && process.env.ALLOW_UNAUTHENTICATED !== '1') {
   console.error('Set EXOTEL_EVENTS_TOKEN (secret in the event URL) or EXOTEL_EVENTS_USER/PASS. Anyone could post fake call events otherwise.');
   process.exit(1);
 }
+if (Boolean(BASIC_USER) !== Boolean(BASIC_PASS)) {
+  console.error('Basic auth needs both EXOTEL_EVENTS_USER and EXOTEL_EVENTS_PASS. Set both, or neither.');
+  process.exit(1);
+}
+// Same rule as the MCP's Connect Voice AI tool: wss:// with no spaces, quotes or angle brackets.
+const BOT_WSS = process.env.BOT_WSS || '';
+if (BOT_WSS && !/^wss:\\/\\/[^\\s"'<>]+$/.test(BOT_WSS)) {
+  console.error('BOT_WSS must be a wss:// URL with no spaces, quotes or < >.');
+  process.exit(1);
+}
+const xmlAttr = (s) => s.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/'/g, '&apos;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
 const same = (a, b) => { const x = Buffer.from(String(a)); const y = Buffer.from(String(b)); return x.length === y.length && crypto.timingSafeEqual(x, y); };
 function authorized(req) {
@@ -161,7 +172,7 @@ async function handle(event) {
       break;
     case 'leg_answered':
       // Hand the call to your bot at once (no greeting: the bot speaks first). Act only after leg_answered: actions sent while ringing are lost.
-      if (process.env.BOT_WSS) await legAction(leg, \`<Flow><StartStream streamType="bidirectional" streamUrl="\${process.env.BOT_WSS.replace(/&/g, '&amp;')}"/></Flow>\`, 'stream');
+      if (BOT_WSS) await legAction(leg, \`<Flow><StartStream streamType="bidirectional" streamUrl="\${xmlAttr(BOT_WSS)}"/></Flow>\`, 'stream');
       else await legAction(leg, '<Flow><Say>Hello from your Exotel event endpoint.</Say></Flow>', 'hello');
       break;
     case 'leg_terminated':
@@ -211,6 +222,7 @@ Then give Exotel this event URL (behind HTTPS):  https://<your-host>/exotel/even
 If Exotel support configured Basic auth for your endpoint, set EXOTEL_EVENTS_USER / EXOTEL_EVENTS_PASS instead.
 """
 import base64, hmac, json, os, re, sys, threading, urllib.request
+from xml.sax.saxutils import escape as xml_escape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 PORT = int(os.environ.get("PORT", "8080"))
@@ -220,11 +232,17 @@ BASIC_PASS = os.environ.get("EXOTEL_EVENTS_PASS", "")
 CPAAS = "https://cpaas-api.in.exotel.com"
 AUTH = "Basic " + base64.b64encode(f"{os.environ.get('EXOTEL_API_KEY')}:{os.environ.get('EXOTEL_API_TOKEN')}".encode()).decode()
 MAX_BODY = 256 * 1024
-seen = set()
+seen = {}  # event_sid -> None, oldest first (dicts keep insertion order)
 lock = threading.Lock()
 
 if not TOKEN and not BASIC_USER and os.environ.get("ALLOW_UNAUTHENTICATED") != "1":
     sys.exit("Set EXOTEL_EVENTS_TOKEN (secret in the event URL) or EXOTEL_EVENTS_USER/PASS. Anyone could post fake call events otherwise.")
+if bool(BASIC_USER) != bool(BASIC_PASS):
+    sys.exit("Basic auth needs both EXOTEL_EVENTS_USER and EXOTEL_EVENTS_PASS. Set both, or neither.")
+# Same rule as the MCP's Connect Voice AI tool: wss:// with no spaces, quotes or angle brackets.
+BOT_WSS = os.environ.get("BOT_WSS", "")
+if BOT_WSS and not re.fullmatch(r"wss://[^\\s\\"'<>]+", BOT_WSS):
+    sys.exit("BOT_WSS must be a wss:// URL with no spaces, quotes or < >.")
 
 
 def authorized(handler):
@@ -254,8 +272,8 @@ def handle(event):
     if name == "leg_incoming":  # inbound call on a DID attached to this endpoint: answer it
         leg_action(leg, "<Flow><Answer/></Flow>", "answer")
     elif name == "leg_answered":  # act only after answer; actions sent while ringing are lost
-        if os.environ.get("BOT_WSS"):  # hand the call to your bot at once (no greeting: the bot speaks first)
-            url = os.environ["BOT_WSS"].replace("&", "&amp;")
+        if BOT_WSS:  # hand the call to your bot at once (no greeting: the bot speaks first)
+            url = xml_escape(BOT_WSS, {'"': "&quot;", "'": "&apos;"})
             leg_action(leg, f'<Flow><StartStream streamType="bidirectional" streamUrl="{url}"/></Flow>', "stream")
         else:
             leg_action(leg, "<Flow><Say>Hello from your Exotel event endpoint.</Say></Flow>", "hello")
@@ -289,9 +307,9 @@ class Handler(BaseHTTPRequestHandler):
             if sid and sid in seen:                          # retry of an event already handled
                 return
             if sid:
-                seen.add(sid)
+                seen[sid] = None
                 if len(seen) > 10000:
-                    seen.pop()
+                    del seen[next(iter(seen))]  # drop the oldest, never the one just added
         # Log the event type and leg only: event data contains callers' phone numbers.
         print(event["event_name"], (event.get("data") or {}).get("leg_sid") if isinstance(event.get("data"), dict) else None)
         threading.Thread(target=handle, args=(event,), daemon=True).start()  # 2) decide 3) act

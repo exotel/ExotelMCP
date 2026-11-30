@@ -116,24 +116,42 @@ class OutboundAudio:
 
 # ---------------------------------------------------------------- connector
 async def save_record(kind: str, call: dict, data: dict):
-    """Send what the agent captured (booking, lead…) to your system. Never logged: it is the caller's personal data."""
+    """Send what the agent captured (booking, lead…) to your system. Never logged: it is the caller's personal data.
+
+    Returns what the model is told. It says "saved" only once the record really reached your system (WEBHOOK_URL
+    answered 2xx, or RECORDS_FILE was written), so the bot never confirms a booking that was lost."""
     rec = {"type": kind, "at": datetime.now(timezone.utc).isoformat(), **call, "data": data}
+    saved = False
     if RECORDS_FILE:
         with open(RECORDS_FILE, "a") as f:
             f.write(json.dumps(rec) + "\n")
+        saved = True
     log.info("💾 %s captured (fields: %s)", kind, ", ".join(sorted(data)) or "-")
     if WEBHOOK_URL:
         def _post():
             req = urllib.request.Request(WEBHOOK_URL, data=json.dumps(rec).encode(),
                                          headers={"Content-Type": "application/json"})
-            with urllib.request.urlopen(req, timeout=10) as r:
+            with urllib.request.urlopen(req, timeout=10) as r:  # raises on 4xx/5xx
                 return r.status
         try:
             status = await asyncio.to_thread(_post)
             log.info("🔗 webhook %s -> %s", urlparse(WEBHOOK_URL).hostname, status)
+            if 200 <= status < 300:
+                saved = True
+            else:
+                return _not_saved(f"connector answered {status}")
         except Exception as e:
             log.warning("webhook failed: %s", e)
-    return {"ok": True}
+            return _not_saved("connector unavailable")
+    if not saved:
+        return _not_saved("no connector configured (set WEBHOOK_URL)")
+    return {"ok": True, "saved": True}
+
+
+def _not_saved(reason: str) -> dict:
+    return {"ok": False, "saved": False, "error": reason,
+            "note": "This was NOT saved. Do not confirm it to the caller. Apologise, say the team will follow up, "
+                    "and offer to take the details again later."}
 
 
 # ---------------------------------------------------------------- call session

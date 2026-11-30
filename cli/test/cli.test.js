@@ -175,3 +175,39 @@ test('MCP body parsing: JSON and SSE; result unwrapping', () => {
   assert.strictEqual(findCallSid(ok.data), 'abc123');
   assert.strictEqual(findStatus(ok.data), 'queued');
 });
+
+test('mcp proxy re-reads credentials per request: logout stops it, a new key swaps the client', () => {
+  const { makeClientSource } = require('../lib/mcp-proxy');
+  let saved = { auth: { token: 'a' } };
+  const creds = { load: () => saved };
+  class Fake { constructor(auth) { this.auth = auth; } }
+  const current = makeClientSource(creds, Fake);
+  const first = current();
+  assert.strictEqual(first.auth.token, 'a');
+  assert.strictEqual(current(), first, 'same credentials reuse the client');
+  saved = { auth: { token: 'b' } };
+  assert.strictEqual(current().auth.token, 'b', 'rotated key is picked up');
+  saved = null;
+  assert.strictEqual(current(), null, 'after logout no request is forwarded');
+  creds.load = () => { throw new Error('half-written file'); };
+  assert.strictEqual(current(), null, 'unreadable credentials count as logged out');
+});
+
+test('memory switches are on/off flags: =false really means false', () => {
+  const { parseArgs } = require('../bin/exotel.js');
+  for (const k of ['replace-existing', 'settled', 'keep-greeting', 'agents-only']) {
+    assert.strictEqual(parseArgs([`--${k}=false`]).flags[k], undefined, `--${k}=false`);
+    assert.strictEqual(parseArgs([`--${k}`]).flags[k], true, `--${k}`);
+    assert.strictEqual(parseArgs([`--${k}`, 'positional']).flags[k], true, `--${k} does not swallow the next word`);
+  }
+});
+
+test('closing the --reason note: failures are reported, success is quiet', async () => {
+  const { closeReasonNote } = require('../bin/exotel.js');
+  const run = (reply) => async () => { if (reply instanceof Error) throw reply; return reply; };
+  assert.strictEqual(await closeReasonNote('CA1', {}, run({ ok: true, data: { outboundReason: 'marked done' } })), null);
+  assert.strictEqual(await closeReasonNote('CA1', {}, run({ ok: true, data: {} })), null, 'no reason note: nothing to do');
+  assert.match(await closeReasonNote('CA1', {}, run(new Error('connection reset'))), /connection reset/);
+  assert.match(await closeReasonNote('CA1', {}, run({ ok: false, text: 'Error: 403' })), /403/);
+  assert.match(await closeReasonNote('CA1', {}, run({ ok: true, data: { outboundReason: 'not marked done: Error: 403' } })), /not marked done/);
+});

@@ -16,6 +16,8 @@ const { EXIT, CliError, setJson, isJson, out, info, interactive, ask, confirm: c
 const BOOLEAN_FLAGS = new Set(['quiet', 
   'json', 'yes', 'y', 'dry-run', 'force', 'project', 'help', 'h', 'version', 'no-verify', 'wait', 'reveal', 'keep-agents',
   'record', 'no-wait', 'no-skills', 'no-mcp', 'show', 'sms', 'amd', 'async-amd', 'no-record', 'key-stdin', 'offline', 'list', 'refresh', 'ai', 'details', 'absorb-dtmf', 'password-stdin', 'api-token-stdin',
+  // Memory switches: --replace-existing=false must not overwrite webhooks, --settled=false must not mark a payment cleared.
+  'replace-existing', 'settled', 'keep-greeting', 'agents-only',
 ]);
 
 function parseArgs(argv) {
@@ -375,13 +377,27 @@ async function placeAndMaybeWait(tool, args, flags, statusTool, { label = 'call'
     return out(result, (d) => `✘ Exotel did not place the call.\n${typeof d.response === 'string' ? d.response : JSON.stringify(d.response, null, 2)}\nCheck the caller ID is an ExoPhone on your account (exotel numbers list) and the number format (+91…).`);
   }
   if (!flags.wait) {
-    return out(result, () => `✔ Exotel accepted the call. CallSid: ${callSid}\nYour phone should ring in a few seconds.\nFollow it: exotel calls get --call-sid ${callSid}   (or add --wait next time to watch it live)`);
+    out(result, () => `✔ Exotel accepted the call. CallSid: ${callSid}\nYour phone should ring in a few seconds.\nFollow it: exotel calls get --call-sid ${callSid}   (or add --wait next time to watch it live)`);
+    return result;   // callers need the callSid (e.g. the --reason reminder), so return the result, not out()'s undefined
   }
   progress.info(`✔ Exotel accepted the call (CallSid ${callSid}). Your phone should ring in a few seconds; answer it.`);
   result.final = await waitForCall(callSid, statusTool, flags);
   if (result.final.status !== 'completed') process.exitCode = EXIT.ERROR;
   out(result, () => progress.summary({ status: result.final.status, callSid, next: progress.nextSteps(result.final.status, callSid, { voicebot }) }));
   return result;
+}
+
+/** Runs exotel_voicebot_call_result to close the call's reason note. Returns null when done (or nothing to do), else why not. */
+async function closeReasonNote(callSid, flags, run = runTool) {
+  let r;
+  try {
+    r = await run('exotel_voicebot_call_result', { callSid }, { ...flags, 'dry-run': false }, { quiet: true });
+  } catch (e) {
+    return e.message || String(e);
+  }
+  if (!r || !r.ok) return (r && (typeof r.text === 'string' ? r.text : JSON.stringify(r.data))) || 'no reply';
+  const reasonState = r.data && r.data.outboundReason;
+  return typeof reasonState === 'string' && reasonState.startsWith('not marked done') ? reasonState : null;
 }
 
 async function listBots(flags) {
@@ -459,8 +475,14 @@ async function cmdVoicebot(sub, flags, rest = []) {
     });
     if (reason && res && res.callSid) {
       // Mark the reason note done so later incoming calls are not treated as this outbound call.
-      if (flags.wait) await runTool('exotel_voicebot_call_result', { callSid: res.callSid }, { ...flags, 'dry-run': false }, { quiet: true }).catch(() => {});
-      else info(`When the call ends, run: exotel voicebot result --call-sid ${res.callSid}   (marks the reason done, so later incoming calls are not treated as this one)`);
+      const retry = `exotel voicebot result --call-sid ${res.callSid}`;
+      if (flags.wait) {
+        const problem = await closeReasonNote(res.callSid, flags);
+        if (problem) {
+          process.exitCode = EXIT.ERROR;
+          info(`✘ The call ended, but its reason note was not marked done (${problem}).\n  Later incoming calls may be treated as this call until it is. Retry: ${retry}`);
+        }
+      } else info(`When the call ends, run: ${retry}   (marks the reason done, so later incoming calls are not treated as this one)`);
     }
     return res;
   }
@@ -744,4 +766,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { parseArgs, shapeArgs, parseToolArgs, findCallSid, findStatus, main };
+module.exports = { parseArgs, shapeArgs, parseToolArgs, findCallSid, findStatus, closeReasonNote, main };

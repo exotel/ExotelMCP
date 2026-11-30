@@ -21,6 +21,17 @@ if (!TOKEN && !BASIC_USER && process.env.ALLOW_UNAUTHENTICATED !== '1') {
   console.error('Set EXOTEL_EVENTS_TOKEN (secret in the event URL) or EXOTEL_EVENTS_USER/PASS. Anyone could post fake call events otherwise.');
   process.exit(1);
 }
+if (Boolean(BASIC_USER) !== Boolean(BASIC_PASS)) {
+  console.error('Basic auth needs both EXOTEL_EVENTS_USER and EXOTEL_EVENTS_PASS. Set both, or neither.');
+  process.exit(1);
+}
+// Same rule as the MCP's Connect Voice AI tool: wss:// with no spaces, quotes or angle brackets.
+const BOT_WSS = process.env.BOT_WSS || '';
+if (BOT_WSS && !/^wss:\/\/[^\s"'<>]+$/.test(BOT_WSS)) {
+  console.error('BOT_WSS must be a wss:// URL with no spaces, quotes or < >.');
+  process.exit(1);
+}
+const xmlAttr = (s) => s.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/'/g, '&apos;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
 const same = (a, b) => { const x = Buffer.from(String(a)); const y = Buffer.from(String(b)); return x.length === y.length && crypto.timingSafeEqual(x, y); };
 function authorized(req) {
@@ -51,7 +62,7 @@ async function handle(event) {
       break;
     case 'leg_answered':
       // Hand the call to your bot at once (no greeting: the bot speaks first). Act only after leg_answered: actions sent while ringing are lost.
-      if (process.env.BOT_WSS) await legAction(leg, `<Flow><StartStream streamType="bidirectional" streamUrl="${process.env.BOT_WSS.replace(/&/g, '&amp;')}"/></Flow>`, 'stream');
+      if (BOT_WSS) await legAction(leg, `<Flow><StartStream streamType="bidirectional" streamUrl="${xmlAttr(BOT_WSS)}"/></Flow>`, 'stream');
       else await legAction(leg, '<Flow><Say>Hello from your Exotel event endpoint.</Say></Flow>', 'hello');
       break;
     case 'leg_terminated':
