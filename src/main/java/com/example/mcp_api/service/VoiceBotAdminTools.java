@@ -159,6 +159,14 @@ public class VoiceBotAdminTools {
         return assistant;
     }
 
+    /** The agents of the stable version: top-level "agents", or versions[stable_version].agents when that is where they are. */
+    public static JsonNode stableAgents(JsonNode data) {
+        String stable = data.path("stable_version").asText(data.path("latest_version").asText(""));
+        JsonNode agents = data.path("agents");
+        if (!agents.isArray() || agents.isEmpty()) agents = data.path("versions").path(stable).path("agents");
+        return agents;
+    }
+
     /** The assistant's stable version: instruction, agents, stable_version. */
     public JsonNode getAssistantData(String assistantId) throws Exception {
         String url = getBaseUrl() + "/accounts/" + getAccountId() + "/assistants/" + assistantId + "?version=stable";
@@ -186,8 +194,7 @@ public class VoiceBotAdminTools {
         JsonNode data = getAssistantData(assistantId);
         String stable = data.path("stable_version").asText(data.path("latest_version").asText(""));
         String oldTop = data.path("instruction").asText("");
-        JsonNode agents = data.path("agents");
-        if (!agents.isArray() || agents.isEmpty()) agents = data.path("versions").path(stable).path("agents");
+        JsonNode agents = stableAgents(data);
         int count = agents.isArray() ? agents.size() : 0;
 
         ObjectNode version = objectMapper.createObjectNode();

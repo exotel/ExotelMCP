@@ -98,4 +98,35 @@ class MemoryServiceGuardsTest {
         assertFalse(MemoryService.looksLikePhone("riya@example.com"));
         assertFalse(MemoryService.looksLikePhone("C-881"));
     }
+
+    @Test
+    void outboundNoteIsClosedOnlyForItsOwnCall() {
+        String a = MemoryService.OUTBOUND_PREFIX + "Your card was dispatched. [ref:0000000a]";
+        String b = MemoryService.OUTBOUND_PREFIX + "Your loan is approved. [ref:0000000b]";
+        assertTrue(MemoryService.isOpenOutboundNoteFor(a, "0000000a"));
+        // call A's result after call B saved its reason: B's note is newest and must stay open
+        assertFalse(MemoryService.isOpenOutboundNoteFor(b, "0000000a"));
+        assertFalse(MemoryService.isOpenOutboundNoteFor(b, null), "a call without a ref closes nothing");
+        assertFalse(MemoryService.isOpenOutboundNoteFor(MemoryService.OUTBOUND_PREFIX + "legacy note", "0000000a"));
+        assertFalse(MemoryService.isOpenOutboundNoteFor(MemoryService.OUTBOUND_DONE_PREFIX + "x [ref:0000000a]", "0000000a"));
+    }
+
+    @Test
+    void outboundRefIsReadFromCustomField() {
+        assertEquals("0a1b2c3d", MemoryService.refFromCustomField("outbound_ref=0a1b2c3d"));
+        assertEquals("0a1b2c3d", MemoryService.refFromCustomField("order=7;outbound_ref=0a1b2c3d"));
+        assertNull(MemoryService.refFromCustomField(""));
+        assertNull(MemoryService.refFromCustomField("my_outbound_ref=0a1b2c3d"));
+        assertNull(MemoryService.refFromCustomField("outbound_ref=0A1B"));
+        assertNull(MemoryService.refFromCustomField(null));
+    }
+
+    @Test
+    void stableAgentsFallBackToTheStableVersion() throws Exception {
+        com.fasterxml.jackson.databind.ObjectMapper om = new com.fasterxml.jackson.databind.ObjectMapper();
+        var top = om.readTree("{\"agents\":[{\"instruction\":\"top\"}]}");
+        assertEquals("top", VoiceBotAdminTools.stableAgents(top).get(0).path("instruction").asText());
+        var nested = om.readTree("{\"stable_version\":\"v3\",\"agents\":[],\"versions\":{\"v3\":{\"agents\":[{\"instruction\":\"nested\"}]}}}");
+        assertEquals("nested", VoiceBotAdminTools.stableAgents(nested).get(0).path("instruction").asText());
+    }
 }
