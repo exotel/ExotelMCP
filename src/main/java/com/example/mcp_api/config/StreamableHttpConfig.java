@@ -40,11 +40,7 @@ public class StreamableHttpConfig {
     private com.example.mcp_api.service.CqaService cqaService;
 
     @Autowired
-    private com.example.mcp_api.service.MemoryService memoryService;
-
-    @Autowired
     private com.example.mcp_api.service.LegsService legsService;
-
 
     @Autowired
     private com.example.mcp_api.service.VoiceBotService voiceBotService;
@@ -210,14 +206,13 @@ public class StreamableHttpConfig {
      * Create tools list response using reflection to extract @Tool annotations from both ShoppingCart and ExotelService
      */
     /**
-     * Toolsets: an agent that only needs some products asks for them (?toolsets=voicebot,memory on the MCP URL, or the
+     * Toolsets: an agent that only needs some products asks for them (?toolsets=voicebot,calls on the MCP URL, or the
      * X-Exotel-Toolsets header) and gets ~15 tools instead of ~130, which makes it faster and more accurate.
      * No toolsets = every tool (unchanged behaviour). Calling a tool by name always works.
      */
     static final Map<String, List<String>> TOOLSETS = Map.of(
         "voicebot", List.of("exotel_voicebot_"),
         "toolserver", List.of("exotel_tools_server_"),
-        "memory", List.of("exotel_memory_", "exotel_voicebot_memory_", "exotel_voicebot_call_result", "exotel_voicebot_call_customer"),
         "calls", List.of("exotel_voice_", "exotel_connect_voice_ai", "exotel_number_get_metadata", "exotel_events_endpoint_guide"),
         "messaging", List.of("exotel_sms_", "exotel_whatsapp_", "exotel_engage_"),
         "cqa", List.of("exotel_cqa_"),
@@ -257,7 +252,7 @@ public class StreamableHttpConfig {
         java.util.Set<String> toolsets = requestedToolsets();
         
         // Scan services for @Tool annotated methods
-        Object[] services = {exotelService, quickAudioService, cqaService, voiceBotService, voiceBotAdminTools, setupTools, voiceBotToolsService, engageService, aiAssistService, whatsAppService, memoryService, legsService};
+        Object[] services = {exotelService, quickAudioService, cqaService, voiceBotService, voiceBotAdminTools, setupTools, voiceBotToolsService, engageService, aiAssistService, whatsAppService, legsService};
         
         for (Object service : services) {
             Method[] methods = service.getClass().getDeclaredMethods();
@@ -347,7 +342,7 @@ public class StreamableHttpConfig {
             boolean isError = false;
             
             // Search for the tool method in active services
-            Object[] services = {exotelService, quickAudioService, cqaService, voiceBotService, voiceBotAdminTools, setupTools, voiceBotToolsService, engageService, aiAssistService, whatsAppService, memoryService, legsService};
+            Object[] services = {exotelService, quickAudioService, cqaService, voiceBotService, voiceBotAdminTools, setupTools, voiceBotToolsService, engageService, aiAssistService, whatsAppService, legsService};
             
             for (Object service : services) {
                 Method[] methods = service.getClass().getDeclaredMethods();

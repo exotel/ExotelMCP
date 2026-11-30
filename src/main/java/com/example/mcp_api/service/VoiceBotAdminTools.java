@@ -174,17 +174,6 @@ public class VoiceBotAdminTools {
         return root.path("response").path("data");
     }
 
-    /** The full VoiceBot config (v1), including greeting_message and webhook_config. */
-    public JsonNode getBotV1(String botId) throws Exception {
-        validateId(botId, "voiceBotId");
-        String url = getV1BaseUrl() + "/accounts/" + getAccountId() + "/voicebots/" + botId;
-        JsonNode root = objectMapper.readTree(safeBody(restTemplate.exchange(url, HttpMethod.GET, new HttpEntity<>(adminHeaders()), String.class)));
-        JsonNode d = root.path("response").path("data");
-        if (!d.isObject()) d = root.path("response");
-        if (!d.has("id")) throw new IllegalStateException("could not read VoiceBot " + botId);
-        return d;
-    }
-
     /**
      * Publishes a new stable assistant version with every prompt location rewritten: the top-level instruction and each
      * agent's instruction. Generated bots keep the same prompt in both places and the agent's copy is the one used on calls.
