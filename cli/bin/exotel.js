@@ -169,7 +169,7 @@ async function cmdDoctor() {
       const tools = await new McpClient(c.auth).listTools();
       add('mcp-server', tools.length > 0, `${serverUrl()} — ${tools.length} tools`);
       const names = new Set(tools.map((t) => t.name));
-      for (const t of ['exotel_connect_voice_ai', 'exotel_voicebot_find_session_by_call_sid', 'exotel_events_endpoint_guide']) {
+      for (const t of ['exotel_connect_voice_ai', 'exotel_voicebot_conversations_list', 'exotel_events_endpoint_guide']) {
         add(`tool:${t}`, names.has(t), names.has(t) ? 'available' : 'not deployed on this server yet');
       }
     } catch (e) {
@@ -426,7 +426,6 @@ async function cmdCall(numberArg, flags) {
 }
 
 async function cmdVoicebot(sub, flags, rest = []) {
-  if (sub === 'prompt') return require('../lib/voicebot').prompt(flags);
   if (sub === 'list') {
     const res = await runTool('exotel_voicebot_list_all', { status: flags.status || '', limit: String(flags.limit || 50), offset: String(flags.offset || 0) }, flags, { quiet: true, spinText: 'Loading your VoiceBots…' });
     const ui = require('../lib/ui');

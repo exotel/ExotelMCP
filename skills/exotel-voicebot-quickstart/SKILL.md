@@ -75,10 +75,10 @@ answered but the onward connection failed, no speech, very short session, wrong 
 
 ## 6. Improve and repeat
 
-- Prompt / behaviour: write the full new prompt to a file, then
-  `exotel voicebot prompt --bot-id <botId> --file prompt.txt --yes` (MCP: `exotel_voicebot_assistant_update_prompt`
-  with `assistantId` = the bot ID). It updates every place the prompt lives. Do not use angle brackets in
-  prompts (the VoiceBot API removes them). Change one thing per iteration.
+- Prompt / behaviour: read the current instruction with MCP `exotel_voicebot_assistant_get_config`
+  (`version: "stable"`), then `exotel_voicebot_update_config` with the full new instruction in
+  `assistant_config` (creates a new bot version at 0% traffic), and `exotel_voicebot_bot_version_promote` to make it live.
+  Do not use angle brackets in prompts (the VoiceBot API removes them). Change one thing per iteration.
 - Opening line: it plays before the AI replies, so keep it short and never ask for the caller's name there
   ("Hi, this is City Dental.").
 - Voice, ASR, VAD, greeting interruption: MCP `exotel_voicebot_update_config` with only the fields to change.

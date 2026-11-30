@@ -23,7 +23,7 @@ Ask for the Call SID (best), or the phone number and approximate time. For SMS, 
 | Is the number valid, which operator/circle, DND | `exotel_number_get_metadata` |
 | Which numbers the account owns (valid caller IDs) | `exotel_voicebot_list_phone_numbers` |
 | VoiceBot transcript | `exotel voicebot transcript --call-sid <sid>` |
-| Listen to the recording | `exotel_audio_open_player` or `exotel_audio_download_from_url` |
+| Listen to the recording | `exotel_audio_open_player` |
 | SMS delivery | `exotel_sms_get_delivery_status` |
 | Account balance (calls failing for everyone) | `exotel balance` |
 | SIP trunk calls failing (403/404/488, no audio) | see the error table in `exotel-sip-trunking` |
