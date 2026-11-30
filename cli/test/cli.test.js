@@ -192,3 +192,22 @@ test('mcp proxy re-reads credentials per request: logout stops it, a new key swa
   creds.load = () => { throw new Error('half-written file'); };
   assert.strictEqual(current(), null, 'unreadable credentials count as logged out');
 });
+
+test('memory switches are on/off flags: =false really means false', () => {
+  const { parseArgs } = require('../bin/exotel.js');
+  for (const k of ['replace-existing', 'settled', 'keep-greeting', 'agents-only']) {
+    assert.strictEqual(parseArgs([`--${k}=false`]).flags[k], undefined, `--${k}=false`);
+    assert.strictEqual(parseArgs([`--${k}`]).flags[k], true, `--${k}`);
+    assert.strictEqual(parseArgs([`--${k}`, 'positional']).flags[k], true, `--${k} does not swallow the next word`);
+  }
+});
+
+test('closing the --reason note: failures are reported, success is quiet', async () => {
+  const { closeReasonNote } = require('../bin/exotel.js');
+  const run = (reply) => async () => { if (reply instanceof Error) throw reply; return reply; };
+  assert.strictEqual(await closeReasonNote('CA1', {}, run({ ok: true, data: { outboundReason: 'marked done' } })), null);
+  assert.strictEqual(await closeReasonNote('CA1', {}, run({ ok: true, data: {} })), null, 'no reason note: nothing to do');
+  assert.match(await closeReasonNote('CA1', {}, run(new Error('connection reset'))), /connection reset/);
+  assert.match(await closeReasonNote('CA1', {}, run({ ok: false, text: 'Error: 403' })), /403/);
+  assert.match(await closeReasonNote('CA1', {}, run({ ok: true, data: { outboundReason: 'not marked done: Error: 403' } })), /not marked done/);
+});
