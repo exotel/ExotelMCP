@@ -31,6 +31,7 @@ In a second Terminal tab (export the same `BOT_TOKEN` first):
 ```bash
 .venv/bin/python test_local.py ws://localhost:8080/echo   # fake Exotel call through echo, prints PASS
 .venv/bin/python test_ai_mock.py                          # AI path against a fake OpenAI: 16 checks, no key needed
+.venv/bin/python test_connector.py                        # save_record says "saved" only when the connector confirmed it
 ngrok http 8080                                           # copy the https://xxxx.ngrok-free.app host
 ```
 
@@ -93,7 +94,7 @@ Your phone rings; answer and you hear yourself. Then swap `/echo` for `/booking`
 - If OpenAI cannot be reached (bad key, wrong model), the server logs the reason and ends the stream so the flow moves
   on to the next applet instead of leaving the caller in silence.
 - Ending the call: the AI calls `end_call`. The server waits for the goodbye to play (via a `mark` event) and then closes the stream, so Exotel moves on to the next applet.
-- Tests: `test_local.py` (echo, fake Exotel call) and `test_ai_mock.py` (AI path at 8 and 16 kHz against a fake OpenAI
+- Tests: `test_local.py` (echo, fake Exotel call), `test_connector.py` (bookings are confirmed only once saved) and `test_ai_mock.py` (AI path at 8 and 16 kHz against a fake OpenAI
   Realtime server: resampling, chunk sizes, both barge-in cases, save_booking to records.jsonl and webhook, end_call,
   token check, privacy of logs). Not yet tested on a live call or against the real OpenAI API.
 

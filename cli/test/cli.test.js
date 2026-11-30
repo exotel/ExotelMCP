@@ -174,3 +174,20 @@ test('MCP body parsing: JSON and SSE; result unwrapping', () => {
   assert.strictEqual(findCallSid(ok.data), 'abc123');
   assert.strictEqual(findStatus(ok.data), 'queued');
 });
+
+test('mcp proxy re-reads credentials per request: logout stops it, a new key swaps the client', () => {
+  const { makeClientSource } = require('../lib/mcp-proxy');
+  let saved = { auth: { token: 'a' } };
+  const creds = { load: () => saved };
+  class Fake { constructor(auth) { this.auth = auth; } }
+  const current = makeClientSource(creds, Fake);
+  const first = current();
+  assert.strictEqual(first.auth.token, 'a');
+  assert.strictEqual(current(), first, 'same credentials reuse the client');
+  saved = { auth: { token: 'b' } };
+  assert.strictEqual(current().auth.token, 'b', 'rotated key is picked up');
+  saved = null;
+  assert.strictEqual(current(), null, 'after logout no request is forwarded');
+  creds.load = () => { throw new Error('half-written file'); };
+  assert.strictEqual(current(), null, 'unreadable credentials count as logged out');
+});
