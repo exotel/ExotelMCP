@@ -25,6 +25,11 @@ if (Boolean(BASIC_USER) !== Boolean(BASIC_PASS)) {
   console.error('Basic auth needs both EXOTEL_EVENTS_USER and EXOTEL_EVENTS_PASS. Set both, or neither.');
   process.exit(1);
 }
+const missing = ['EXOTEL_API_KEY', 'EXOTEL_API_TOKEN', 'EXOTEL_ACCOUNT_SID'].filter((v) => !process.env[v]);
+if (missing.length) {
+  console.error(`Set ${missing.join(', ')}: they are needed to send ExoML actions to the call.`);
+  process.exit(1);
+}
 // Same rule as the MCP's Connect Voice AI tool: wss:// with no spaces, quotes or angle brackets.
 const BOT_WSS = process.env.BOT_WSS || '';
 if (BOT_WSS && !/^wss:\/\/[^\s"'<>]+$/.test(BOT_WSS)) {
