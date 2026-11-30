@@ -7,6 +7,7 @@ Then give Exotel this event URL (behind HTTPS):  https://<your-host>/exotel/even
 If Exotel support configured Basic auth for your endpoint, set EXOTEL_EVENTS_USER / EXOTEL_EVENTS_PASS instead.
 """
 import base64, hmac, json, os, re, sys, threading, urllib.request
+from xml.sax.saxutils import escape as xml_escape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 PORT = int(os.environ.get("PORT", "8080"))
@@ -16,11 +17,17 @@ BASIC_PASS = os.environ.get("EXOTEL_EVENTS_PASS", "")
 CPAAS = "https://cpaas-api.in.exotel.com"
 AUTH = "Basic " + base64.b64encode(f"{os.environ.get('EXOTEL_API_KEY')}:{os.environ.get('EXOTEL_API_TOKEN')}".encode()).decode()
 MAX_BODY = 256 * 1024
-seen = set()
+seen = {}  # event_sid -> None, oldest first (dicts keep insertion order)
 lock = threading.Lock()
 
 if not TOKEN and not BASIC_USER and os.environ.get("ALLOW_UNAUTHENTICATED") != "1":
     sys.exit("Set EXOTEL_EVENTS_TOKEN (secret in the event URL) or EXOTEL_EVENTS_USER/PASS. Anyone could post fake call events otherwise.")
+if bool(BASIC_USER) != bool(BASIC_PASS):
+    sys.exit("Basic auth needs both EXOTEL_EVENTS_USER and EXOTEL_EVENTS_PASS. Set both, or neither.")
+# Same rule as the MCP's Connect Voice AI tool: wss:// with no spaces, quotes or angle brackets.
+BOT_WSS = os.environ.get("BOT_WSS", "")
+if BOT_WSS and not re.fullmatch(r"wss://[^\s\"'<>]+", BOT_WSS):
+    sys.exit("BOT_WSS must be a wss:// URL with no spaces, quotes or < >.")
 
 
 def authorized(handler):
@@ -51,8 +58,8 @@ def handle(event):
         leg_action(leg, "<Flow><Answer/></Flow>", "answer")
     elif name == "leg_answered":  # act only after answer; actions sent while ringing are lost
         leg_action(leg, "<Flow><Say>Hello from your Exotel event endpoint.</Say></Flow>", "greeting")
-        if os.environ.get("BOT_WSS"):
-            url = os.environ["BOT_WSS"].replace("&", "&amp;")
+        if BOT_WSS:
+            url = xml_escape(BOT_WSS, {'"': "&quot;", "'": "&apos;"})
             leg_action(leg, f'<Flow><StartStream streamType="bidirectional" streamUrl="{url}"/></Flow>', "stream")
     elif name in ("leg_terminated", "leg_failed_to_create"):
         print("call ended", leg, data.get("terminal_status"))
@@ -84,9 +91,9 @@ class Handler(BaseHTTPRequestHandler):
             if sid and sid in seen:                          # retry of an event already handled
                 return
             if sid:
-                seen.add(sid)
+                seen[sid] = None
                 if len(seen) > 10000:
-                    seen.pop()
+                    del seen[next(iter(seen))]  # drop the oldest, never the one just added
         # Log the event type and leg only: event data contains callers' phone numbers.
         print(event["event_name"], (event.get("data") or {}).get("leg_sid") if isinstance(event.get("data"), dict) else None)
         threading.Thread(target=handle, args=(event,), daemon=True).start()  # 2) decide 3) act
