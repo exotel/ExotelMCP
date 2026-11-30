@@ -221,8 +221,10 @@ public class StreamableHttpConfig {
      * adds aiAssistService back here, in the same PR.
      */
     private Object[] toolServices() {
-        return new Object[] {exotelService, quickAudioService, cqaService, voiceBotService, voiceBotAdminTools,
-                voiceBotBuilderTools, setupTools, voiceBotToolsService, engageService, whatsAppService, voiceBotGuideTools, legsService};
+        // Skip a service that is not wired (unit tests build this config by hand with only some services).
+        return java.util.stream.Stream.of(exotelService, quickAudioService, cqaService, voiceBotService, voiceBotAdminTools,
+                voiceBotBuilderTools, setupTools, voiceBotToolsService, engageService, whatsAppService, voiceBotGuideTools, legsService)
+            .filter(java.util.Objects::nonNull).toArray();
     }
 
     /**
