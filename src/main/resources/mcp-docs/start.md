@@ -6,6 +6,14 @@ tools: exotel_voicebot_guide
 ---
 Read this page before your first change. Open other pages with `exotel_voicebot_guide(topic)`.
 
+## Tools that are switched off
+
+The operator of this server can switch tools off. A tool that is off is not in the tool list, and a call to it answers
+"is switched off on this server". Do not retry it; tell the user that step is not available here.
+
+Off for now: the Tools Extension route tools (`exotel_voicebot_te_*`), and `exotel_tools_server_corpus_create` and
+`exotel_tools_server_corpus_documents_update`. Pages and playbooks that use them still describe how they work.
+
 ## How the objects connect
 
 ```

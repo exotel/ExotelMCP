@@ -73,6 +73,24 @@ public class StreamableHttpConfig {
     @Autowired
     private ObjectMapper objectMapper;
 
+    /** Tool names that this server neither lists nor runs, comma-separated (DISABLED_TOOLS). */
+    @org.springframework.beans.factory.annotation.Value("${exotel.tools.disabled:}")
+    private String disabledTools;
+
+    /** The tools the operator switched off. A disabled tool keeps its code and its guide pages. */
+    java.util.Set<String> disabledToolNames() {
+        if (disabledTools == null || disabledTools.isBlank()) {
+            return java.util.Set.of();
+        }
+        java.util.Set<String> names = new java.util.HashSet<>();
+        for (String name : disabledTools.split(",")) {
+            if (!name.isBlank()) {
+                names.add(name.trim());
+            }
+        }
+        return names;
+    }
+
     /**
      * Router function for Streamable HTTP MCP endpoint
      * Handles both GET (SSE establishment) and POST (request/response) requests
@@ -225,12 +243,13 @@ public class StreamableHttpConfig {
      */
     private Map<String, Object> createToolsListResponse(Object id) {
         List<Map<String, Object>> tools = new ArrayList<>();
+        java.util.Set<String> disabled = disabledToolNames();
         
         for (Object service : toolServices()) {
             Method[] methods = service.getClass().getDeclaredMethods();
             for (Method method : methods) {
                 Tool toolAnnotation = method.getAnnotation(Tool.class);
-                if (toolAnnotation != null) {
+                if (toolAnnotation != null && !disabled.contains(toolAnnotation.name())) {
                     Map<String, Object> toolInfo = new HashMap<>();
                     toolInfo.put("name", toolAnnotation.name());
                     toolInfo.put("description", withGuidePointer(toolAnnotation.name(), toolAnnotation.description()));
@@ -312,6 +331,12 @@ public class StreamableHttpConfig {
             
             Object toolResult = null;
             boolean isError = false;
+
+            if (toolName != null && disabledToolNames().contains(toolName)) {
+                Map<String, Object> off = Map.of("type", "text", "text",
+                        toolName + " is switched off on this server. Do not retry it; tell the user this is not available here.");
+                return Map.of("jsonrpc", "2.0", "id", id, "result", Map.of("content", List.of(off), "isError", true));
+            }
             
             for (Object service : toolServices()) {
                 Method[] methods = service.getClass().getDeclaredMethods();
