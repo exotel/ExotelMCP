@@ -52,7 +52,7 @@ public class MemoryService {
     static final String MEMORY_BLOCK = MEMORY_BLOCK_START + "\n"
         + "Your first reply, in this order:\n"
         + "1. Who called whom: find the first line in the memory below that starts with \"- note:\". If it starts with "
-        + "\"- note: Outbound call:\", you placed this call to tell them that: say \"Hi\" and their first name, who you are in a few words, that reason in one sentence, and ask "
+        + "\"- note: Outbound call:\", you placed this call to tell them that: say \"Hi\" and their first name, who you are in a few words, that reason in one sentence (never read out a [ref:…] tag), and ask "
         + "if now is a good time. This comes before your usual task. Never ask how you can help, and do not bring up older topics "
         + "unless they do. Otherwise the caller called you.\n"
         + "2. Returning caller who called you: say \"Hi\" and their first name, who you are in a few words, then recap in one sentence what you already know (newest notes first, then "
@@ -80,6 +80,9 @@ public class MemoryService {
 
     static final String OUTBOUND_PREFIX = "Outbound call: ";
     static final String OUTBOUND_DONE_PREFIX = "Earlier call, finished: ";
+    /** Ties an "Outbound call:" note to its call: the same ref is in the note and in the call's CustomField. */
+    static final java.util.regex.Pattern OUTBOUND_REF = java.util.regex.Pattern.compile("\\[ref:([0-9a-f]{8})\\]");
+    static final java.util.regex.Pattern CUSTOM_FIELD_REF = java.util.regex.Pattern.compile("(?:^|[;&\\s])outbound_ref=([0-9a-f]{8})(?:$|[;&\\s])");
 
     // ======================== MEMORY TOOLS ========================
 
@@ -398,7 +401,7 @@ public class MemoryService {
             String caller = conv.path("contact_uri").asText("");
             if (!Boolean.FALSE.equals(includeMemory) && AuthContext.current().hasMemoryCredentials() && looksLikePhone(caller)) {
                 try {
-                    String closed = closeOutboundNote(caller);
+                    String closed = closeOutboundNote(caller, outboundRef(callSid));
                     if (closed != null) out.put("outboundReason", closed);
                     out.set("memory", objectMapper.readTree(getMemory(null, caller, null, null, null, null, null, null)));
                 } catch (Exception e) {
@@ -426,16 +429,20 @@ public class MemoryService {
             String botId = checkBotId(voiceBotId);
             String to = normalizePhone(toNumber);
             boolean noted = false;
+            String ref = String.format("%08x", new java.security.SecureRandom().nextInt());
             if (notBlank(reason) && AuthContext.current().hasMemoryCredentials()) {
-                String text = OUTBOUND_PREFIX + reason.trim();
+                String text = OUTBOUND_PREFIX + reason.trim() + " [ref:" + ref + "]";
                 if (text.length() > 1000) return "Error: reason is too long (max about 980 characters)";
                 String n = addNote(to, text, true);
                 if (failed(n)) return "Error: the reason could not be saved, so no call was placed. Write it as a plain fact, not an instruction. " + n;
                 noted = true;
             }
-            String res = voiceBotService.makeOutboundBotCall(to, botId, callerId, "", record, "");
+            String res = voiceBotService.makeOutboundBotCall(to, botId, callerId, noted ? "outbound_ref=" + ref : "", record, "");
             if (failed(res)) {
-                if (noted) closeOutboundNote(to);   // otherwise the next incoming call would be treated as this outbound call
+                if (noted) {   // otherwise the next incoming call would be treated as this outbound call
+                    String closed = closeOutboundNote(to, ref);
+                    if (closed != null && closed.startsWith("not marked done")) return res + " (the reason note is still open: " + closed + ")";
+                }
                 return res;
             }
             JsonNode r;
@@ -466,7 +473,7 @@ public class MemoryService {
         out.put("callStatus", status);
         String customer = call.path("From").asText("");   // Connect API: From is the number that was called
         if (TERMINAL.contains(status) && AuthContext.current().hasMemoryCredentials() && looksLikePhone(customer)) {
-            String closed = closeOutboundNote(customer);
+            String closed = closeOutboundNote(customer, refFromCustomField(call.path("CustomField").asText("")));
             if (closed != null) out.put("outboundReason", closed);
         }
         return objectMapper.writeValueAsString(out);
@@ -479,18 +486,47 @@ public class MemoryService {
         return result == null || result.startsWith("Error");
     }
 
-    /** The newest note is an open "Outbound call:" note: mark it done so later inbound calls are not treated as this outbound call. */
-    private String closeOutboundNote(String phone) {
+    /**
+     * Marks this call's "Outbound call:" note done, so later inbound calls are not treated as this outbound call. Acts only when
+     * the newest note is the open note with this call's ref: an older call's result never closes a newer call's reason, and
+     * calls placed without a reason (no ref) leave notes alone. Returns null when there was nothing to do.
+     */
+    private String closeOutboundNote(String phone, String ref) {
+        if (ref == null) return null;
+        String newest;
         try {
             JsonNode m = objectMapper.readTree(getMemory(null, phone, null, null, null, null, "customer", null));
-            String brief = m.path("memory").asText("");
-            String newest = newestNote(brief);
-            if (newest != null && newest.startsWith(OUTBOUND_PREFIX)) {
-                addNote(phone, OUTBOUND_DONE_PREFIX + newest.substring(OUTBOUND_PREFIX.length()), true);
-                return "marked done";
-            }
-        } catch (Exception ignored) { /* best effort */ }
-        return null;
+            newest = newestNote(m.path("memory").asText(""));
+        } catch (Exception e) {
+            return "not marked done: could not read memory (" + e.getMessage() + ")";
+        }
+        if (!isOpenOutboundNoteFor(newest, ref)) return null;
+        String reason = newest.substring(OUTBOUND_PREFIX.length()).replace("[ref:" + ref + "]", "").trim();
+        String r = addNote(phone, OUTBOUND_DONE_PREFIX + reason, true);
+        return failed(r) ? "not marked done: " + r : "marked done";
+    }
+
+    /** True when the note is an open "Outbound call:" note carrying this ref. */
+    static boolean isOpenOutboundNoteFor(String note, String ref) {
+        if (note == null || ref == null || !note.startsWith(OUTBOUND_PREFIX)) return false;
+        java.util.regex.Matcher m = OUTBOUND_REF.matcher(note);
+        return m.find() && m.group(1).equals(ref);
+    }
+
+    /** The outbound ref this call carried in CustomField, or null. */
+    static String refFromCustomField(String customField) {
+        if (customField == null) return null;
+        java.util.regex.Matcher m = CUSTOM_FIELD_REF.matcher(customField.trim());
+        return m.find() ? m.group(1) : null;
+    }
+
+    private String outboundRef(String callSid) {
+        try {
+            JsonNode call = objectMapper.readTree(voiceBotService.getBotCallDetails(callSid)).path("Call");
+            return refFromCustomField(call.path("CustomField").asText(""));
+        } catch (Exception e) {
+            return null;
+        }
     }
 
     /** The first "- note: …" line of a Memory brief (Memory lists notes newest first). */
@@ -512,7 +548,7 @@ public class MemoryService {
         boolean needs = false;
         java.util.List<String> texts = new java.util.ArrayList<>();
         texts.add(a.path("instruction").asText(""));
-        for (JsonNode ag : a.path("agents")) texts.add(ag.path("instruction").asText(""));
+        for (JsonNode ag : VoiceBotAdminTools.stableAgents(a)) texts.add(ag.path("instruction").asText(""));
         for (String t : texts) {
             if (t.isEmpty()) continue;
             boolean has = t.contains(MEMORY_BLOCK);
