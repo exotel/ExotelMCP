@@ -38,9 +38,11 @@ create leg (custom_param=<your id>) → leg_answered
 Send StartStream the moment `leg_answered` arrives: no greeting first (a Say before it delayed the bot about 2 s on
 live calls). Act on the pushed event (your endpoint): reading the event history instead sees the answer 1-5 s late.
 
-CLI: `exotel voice-ai connect --via legs --exophone <LP> --to <num> --bot-id <VoiceBot id> | --stream-url wss://…`
-(no event server; follows the leg's history) or add `--events https://… --listen 8787` to act on the pushed event.
-MCP: `exotel_legs_call_bot`.
+CLI: `exotel voice-ai connect --via legs --exophone <LP> --to <num> --bot-id <VoiceBot id> | --stream-url wss://… --events https://…`
+`--events` is your own HTTPS endpoint; the Legs API requires one and Exotel hosts none for you (starter:
+`exotel events scaffold`). The CLI follows the leg's history and starts the bot; add `--listen 8787` to act on the
+pushed event instead, or `--no-follow` if your endpoint sends StartStream itself.
+MCP: `exotel_legs_call_bot` (also needs `eventsUrl`, your endpoint).
 
 ## 3. Inbound voice bot on a DID
 

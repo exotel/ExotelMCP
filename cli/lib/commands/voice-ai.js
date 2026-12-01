@@ -3,7 +3,6 @@
 const creds = require('../credentials');
 const rest = require('../rest');
 const exoml = require('../exoml');
-const { serverUrl } = require('../mcp');
 const applet = require('../applet');
 const { CliError, EXIT, out, info, confirm } = require('../io');
 const { requireAuth: auth, need, opt, envelope, xmlAttr: xa, xmlText: xt, run } = require('../core');
@@ -18,10 +17,11 @@ const VOICE_AI_USAGE = `Put a voice bot on a phone call. Three ways, all over WS
      exotel voice-ai setup --stream-url wss://… | --platform elevenlabs|bolna     prints the WSS URL and the exact steps
      exotel voice-ai connect --to <E.164> --app-id <app_id of the flow YOU created>
   3. Legs API + ExoML <StartStream> (no flow; needs an LP-enabled API key/token + LP number from Exotel support):
-     exotel voice-ai connect --via legs --exophone <LP number> --to <E.164> --stream-url wss://…
-     (no event server needed: the CLI follows the leg's events and sends <StartStream> on leg_answered.
-      Exotel VoiceBot: --bot-id <id> instead of --stream-url. Your own endpoint: --events https://<public>/events, and
-      --listen <port> to let the CLI answer there;
+     exotel voice-ai connect --via legs --exophone <LP number> --to <E.164> --stream-url wss://… --events https://…
+       --events https://<your public endpoint>   (required by the Legs API; it only has to answer 2xx;
+       starter: exotel events scaffold). The CLI follows the leg and sends <StartStream> on leg_answered;
+      --no-follow if your endpoint sends it itself. Exotel VoiceBot: --bot-id <id> instead of --stream-url.
+      --listen <port> to let the CLI answer at your endpoint (StartStream within ~0.5 s of the answer);
       --ws-proxy <bot port> serves the bot's WebSocket through the same port, so one tunnel covers both.)
      Inbound, no flow: exotel voice-ai inbound --number <LP DID> --stream-url wss://… --events https://<public>/events --listen <port> [--ws-proxy <bot port>]
 
@@ -105,10 +105,11 @@ async function voiceAiViaLegs(flags) {
   const exophone = need(flags, 'exophone', /^\+?\d{6,15}$/, 'your LP number (from Exotel support)');
   const url = flags.bot !== undefined ? await botStreamUrl(a, flags) : need(flags, 'stream-url', /^wss:\/\/\S{1,594}$/, 'bot wss:// URL, or --bot-id <Exotel VoiceBot id>');
   const port = flags.listen !== undefined ? Number(need(flags, 'listen', /^\d{2,5}$/, 'local port behind the --events URL')) : null;
-  // No --events: no event server needed. The CLI follows the leg through its event history (GET /legs/{sid}/external_events)
-  // and Exotel's events go to an Exotel-hosted endpoint that only acknowledges them.
-  const poll = flags.events === undefined && !port;
-  const events = poll ? pollEventsUrl() : need(flags, 'events', /^https:\/\/\S+$/, 'public HTTPS URL of your event endpoint');
+  // The Legs API requires an event endpoint, and it is always the user's own (Exotel hosts none for them). Without
+  // --listen the CLI follows the leg through its event history (GET /legs/{sid}/external_events) and starts the bot,
+  // unless --no-follow says the user's endpoint does that itself.
+  const events = need(flags, 'events', /^https:\/\/\S+$/, 'public HTTPS URL of your event endpoint (required by the Legs API; starter: exotel events scaffold)');
+  const poll = !port && !flags['no-follow'];
   const P = '/v2/accounts/{sid}/legs';
   // StartStream straight after the answer, no greeting: the bot speaks first and nothing delays it.
   const streamXml = `<Flow><StartStream streamType="bidirectional" streamUrl="${xa(url)}"/></Flow>`;
@@ -178,14 +179,12 @@ async function botStreamUrl(a, flags) {
   return url;
 }
 
-// The ack-only event endpoint on the same MCP server the CLI talks to (EXOTEL_MCP_URL, default mcp.exotel.com).
-const pollEventsUrl = () => new URL('/legs/events', serverUrl()).href;
 const ENDED = /^(leg_terminated|leg_failed_to_create|leg_failed|leg_disconnected|leg_completed)$/;
 // Event-history polling: about 60 reads a minute at most, inside Exotel's default 100/min account limit.
 const POLL_MS = 1000;
 const MAX_BACKOFF_MS = 8000;
 
-/** Outbound without an event server: watch the leg's event history, act on leg_answered (about 0.5 s behind the event). */
+/** Outbound, CLI-driven: watch the leg's event history and act on leg_answered (the history lags the pushed event). */
 async function followByPolling(a, legSid, { act, streamXml, flags, send = (req) => rest.send(req), sleep = (ms) => new Promise((res) => setTimeout(res, ms)), pollMs = POLL_MS }) {
   const P = `/v2/accounts/{sid}/legs/${legSid}/external_events`;
   const seen = new Map();
@@ -196,7 +195,7 @@ async function followByPolling(a, legSid, { act, streamXml, flags, send = (req) 
   let startStreamAt = null;
   let error = null;
   let wait = pollMs;
-  info(`Leg ${legSid} created; following its events (no event server needed)…`);
+  info(`Leg ${legSid} created; following its event history…`);
   try {
   while (Date.now() < deadline && Date.now() < streamBy) {
     const r = await send(rest.buildRequest(a, { host: 'cpaas', path: P }));
@@ -249,8 +248,8 @@ async function followByPolling(a, legSid, { act, streamXml, flags, send = (req) 
       + `${toStart !== null ? `; StartStream ${toStart} ms after answer` : ''}${ms !== null ? `; bot on ${ms} ms after answer` : ''})\n`
       + timeline.map((t) => (t.action ? `    → ${t.action} ${t.status}` : `  ${String(t.at).slice(11, 23)} ${t.event}`)).join('\n')
       + `\n  Follow it: exotel leg get --leg-sid ${legSid}   End it: exotel leg hangup --leg-sid ${legSid}`);
-  if (toStart !== null && toStart > 700) info('Note: without an event server the CLI sees leg_answered 1-5 s late (the event history lags). '
-    + 'For StartStream within 700 ms of the answer use your own endpoint: --events https://<public>/ --listen <port>.');
+  if (toStart !== null && toStart > 700) info('Note: the event history shows leg_answered 1-5 s late. '
+    + 'For StartStream within 700 ms of the answer let the CLI answer at your endpoint: --events https://<public>/ --listen <port>.');
   if (!streamed) process.exitCode = EXIT.ERROR;
   return result;
 }

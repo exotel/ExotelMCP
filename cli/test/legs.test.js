@@ -33,21 +33,17 @@ test('legs is a toolset agents can ask for', () => {
   assert.strictEqual(clients.normToolsets('voicebot, legs, nonsense'), 'voicebot,legs');
 });
 
-test('voice-ai --via legs needs no event server: events go to the ack-only endpoint and the CLI follows the leg', () => {
+test('voice-ai --via legs needs the user\'s own event endpoint (the Legs API requires one; Exotel hosts none)', () => {
   const run = sandbox();
   const r = run(['voice-ai', 'connect', '--via', 'legs', '--to', '+919999999999', '--exophone', '02048566332', '--stream-url', 'wss://bot.example/ws?a=1&b=2', '--dry-run']);
-  assert.strictEqual(r.status, 0, r.stdout + r.stderr);
-  const j = JSON.parse(r.stdout);
+  assert.strictEqual(r.status, 2, r.stdout + r.stderr);
+  assert.match(r.stdout + r.stderr, /--events/);
+  const ok = run(['voice-ai', 'connect', '--via', 'legs', '--to', '+919999999999', '--exophone', '02048566332', '--stream-url', 'wss://bot.example/ws?a=1&b=2', '--events', 'https://me.example/ev', '--dry-run']);
+  assert.strictEqual(ok.status, 0, ok.stdout + ok.stderr);
+  const j = JSON.parse(ok.stdout);
   assert.strictEqual(j.kind, 'spend');
-  assert.strictEqual(j.steps[0].request.body.leg_event_endpoint, 'https://mcp.exotel.com/legs/events');
   assert.match(j.steps[1].request.body.exoml, /streamUrl="wss:\/\/bot\.example\/ws\?a=1&amp;b=2"/);
-});
-
-test('voice-ai --via legs sends events to the MCP server the CLI is pointed at (EXOTEL_MCP_URL)', () => {
-  const run = sandbox({ EXOTEL_MCP_URL: 'https://mcp-staging.exotel.com/mcp' });
-  const r = run(['voice-ai', 'connect', '--via', 'legs', '--to', '+919999999999', '--exophone', '02048566332', '--stream-url', 'wss://bot.example/ws', '--dry-run']);
-  assert.strictEqual(r.status, 0, r.stdout + r.stderr);
-  assert.strictEqual(JSON.parse(r.stdout).steps[0].request.body.leg_event_endpoint, 'https://mcp-staging.exotel.com/legs/events');
+  assert.strictEqual(run(['voice-ai', 'connect', '--via', 'legs', '--to', '+919999999999', '--exophone', '02048566332', '--stream-url', 'wss://b.example/ws', '--events', 'https://me.example/ev', '--no-follow', '--dry-run']).status, 0, '--no-follow is a known option');
 });
 
 test('voice-ai --via legs keeps the user\'s own event endpoint when given', () => {
