@@ -3,6 +3,7 @@
 const creds = require('../credentials');
 const rest = require('../rest');
 const exoml = require('../exoml');
+const { serverUrl } = require('../mcp');
 const applet = require('../applet');
 const { CliError, EXIT, out, info, confirm } = require('../io');
 const { requireAuth: auth, need, opt, envelope, xmlAttr: xa, xmlText: xt, run } = require('../core');
@@ -107,7 +108,7 @@ async function voiceAiViaLegs(flags) {
   // No --events: no event server needed. The CLI follows the leg through its event history (GET /legs/{sid}/external_events)
   // and Exotel's events go to an Exotel-hosted endpoint that only acknowledges them.
   const poll = flags.events === undefined && !port;
-  const events = poll ? POLL_EVENTS_URL : need(flags, 'events', /^https:\/\/\S+$/, 'public HTTPS URL of your event endpoint');
+  const events = poll ? pollEventsUrl() : need(flags, 'events', /^https:\/\/\S+$/, 'public HTTPS URL of your event endpoint');
   const P = '/v2/accounts/{sid}/legs';
   // StartStream straight after the answer, no greeting: the bot speaks first and nothing delays it.
   const streamXml = `<Flow><StartStream streamType="bidirectional" streamUrl="${xa(url)}"/></Flow>`;
@@ -177,7 +178,8 @@ async function botStreamUrl(a, flags) {
   return url;
 }
 
-const POLL_EVENTS_URL = 'https://mcp.exotel.com/legs/events';
+// The ack-only event endpoint on the same MCP server the CLI talks to (EXOTEL_MCP_URL, default mcp.exotel.com).
+const pollEventsUrl = () => new URL('/legs/events', serverUrl()).href;
 const ENDED = /^(leg_terminated|leg_failed_to_create|leg_failed|leg_disconnected|leg_completed)$/;
 // Event-history polling: about 60 reads a minute at most, inside Exotel's default 100/min account limit.
 const POLL_MS = 1000;

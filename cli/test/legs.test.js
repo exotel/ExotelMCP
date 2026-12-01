@@ -10,12 +10,12 @@ const { classify } = require('../lib/safety');
 const clients = require('../lib/clients');
 
 /** Runs the CLI in a sandbox home, logged in to a Mumbai test account (no network). */
-function sandbox() {
+function sandbox(extraEnv = {}) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'exotel-legs-'));
   const base = { ...process.env };
   for (const k of Object.keys(base)) if (/^path$/i.test(k) || /^EXOTEL_/.test(k)) delete base[k];
   const env = { ...base, HOME: home, USERPROFILE: home, APPDATA: path.join(home, 'AppData', 'Roaming'), PATH: path.dirname(process.execPath),
-    EXOTEL_CONFIG_DIR: path.join(home, '.config', 'exotel'), NODE_NO_WARNINGS: '1' };
+    EXOTEL_CONFIG_DIR: path.join(home, '.config', 'exotel'), NODE_NO_WARNINGS: '1', ...extraEnv };
   const bin = path.join(__dirname, '..', 'bin', 'exotel.js');
   const run = (args, input) => spawnSync(process.execPath, [bin, ...args, '--json'], { env, input: input || '', encoding: 'utf8' });
   assert.strictEqual(run(['login', '--account-sid', 'acme1', '--api-key', 'KEYabcdef012345', '--region', 'in', '--api-token-stdin', '--no-verify'], 'TESTTOKEN0123456789abcdef').status, 0);
@@ -41,6 +41,13 @@ test('voice-ai --via legs needs no event server: events go to the ack-only endpo
   assert.strictEqual(j.kind, 'spend');
   assert.strictEqual(j.steps[0].request.body.leg_event_endpoint, 'https://mcp.exotel.com/legs/events');
   assert.match(j.steps[1].request.body.exoml, /streamUrl="wss:\/\/bot\.example\/ws\?a=1&amp;b=2"/);
+});
+
+test('voice-ai --via legs sends events to the MCP server the CLI is pointed at (EXOTEL_MCP_URL)', () => {
+  const run = sandbox({ EXOTEL_MCP_URL: 'https://mcp-staging.exotel.com/mcp' });
+  const r = run(['voice-ai', 'connect', '--via', 'legs', '--to', '+919999999999', '--exophone', '02048566332', '--stream-url', 'wss://bot.example/ws', '--dry-run']);
+  assert.strictEqual(r.status, 0, r.stdout + r.stderr);
+  assert.strictEqual(JSON.parse(r.stdout).steps[0].request.body.leg_event_endpoint, 'https://mcp-staging.exotel.com/legs/events');
 });
 
 test('voice-ai --via legs keeps the user\'s own event endpoint when given', () => {
