@@ -57,7 +57,7 @@ exotel docs show https://developer.exotel.com/docs/agentstream/connect-voice-ai 
 | Phone numbers (ExoPhones) | `exotel numbers available \| buy \| list \| get \| update \| release` | ExoPhones API |
 | SIP trunking | `exotel trunk setup` (all steps at once), or `create \| map-number \| set-number-mode \| whitelist-ip \| destination \| credentials add\|list\|delete \| caller-id \| delete` | Dynamic SIP Trunking |
 | **Your own voice bot (standard)** | `exotel voice-ai connect --to … --stream-url wss://…`, or `--app-id <app_id>` for an App Bazaar flow with a Voicebot applet | Connect Voice AI API |
-| Exotel VoiceBot | `exotel voicebot create \| call \| transcript \| prompt` | VoiceBot |
+| Exotel VoiceBot | `exotel voicebot create \| call \| transcript` | VoiceBot |
 | Live call control (needs enablement by Exotel support) | `exotel leg create \| get \| events \| action`, `exotel bridge …`, `exotel events listen \| scaffold` | Legs API |
 | ExoML | `exotel exoml validate flow.xml` (and `leg action` validates before sending) | ExoML |
 | Flow webhooks | `exotel applet test connect\|gather\|dial\|passthru\|stream <url>` | Connect / Gather / Passthru / Stream applets |

@@ -232,12 +232,15 @@ public class ExotelCredentialVerifier {
                              StatusProbe probe, LongSupplier clock, Limits limits) {
         this.defaultApiDomain = defaultApiDomain;
         this.defaultCallsBaseUrl = defaultCallsBaseUrl;
-        this.voicebotBases = parseBases(voicebotBases, DEFAULT_VOICEBOT_BASE_URL);
+        // Blank = the operator set VOICEBOT_BASE_URL / TOOLS_SERVER_BASE_URL empty to switch that product off: its
+        // credentials are never probed and log no one in. Only a missing value (null) takes the default.
+        this.voicebotBases = voicebotBases == null ? parseBases(null, DEFAULT_VOICEBOT_BASE_URL) : parseBases(voicebotBases, null);
         List<String> admin = parseBases(adminBases, null);
         this.adminBases = admin.isEmpty()
                 ? this.voicebotBases.stream().map(ExotelCredentialVerifier::toAdminBase).distinct().toList()
                 : admin.stream().map(ExotelCredentialVerifier::toAdminBase).distinct().toList();
-        this.toolsServerBases = parseBases(toolsServerBases, DEFAULT_TOOLS_SERVER_BASE_URL);
+        this.toolsServerBases = toolsServerBases == null
+                ? parseBases(null, DEFAULT_TOOLS_SERVER_BASE_URL) : parseBases(toolsServerBases, null);
         this.aiAssistBases = parseBases(aiAssistBases, DEFAULT_AI_ASSIST_BASE_URL);
         this.probe = probe;
         this.clock = clock;
@@ -370,8 +373,14 @@ public class ExotelCredentialVerifier {
         Result unavailable = null;
         boolean anyVerified = false;
         List<String> unverifiable = new ArrayList<>();
+        List<String> switchedOff = new ArrayList<>();
         try {
             for (CredentialSet set : present) {
+                String off = switchedOffProduct(set);
+                if (off != null) {
+                    switchedOff.add(set.describe() + " (" + off + ")");
+                    continue;
+                }
                 Optional<Outcome> outcome = probeSet(set, creds, attempt);
                 if (outcome.isEmpty()) {
                     unverifiable.add(set.describe());
@@ -402,6 +411,10 @@ public class ExotelCredentialVerifier {
             logger.warn("Credential check from {}: {}", client, unavailable.detail());
             return unavailable;
         }
+        if (!anyVerified && unverifiable.isEmpty() && !switchedOff.isEmpty()) {
+            return rejected(String.join("; ", switchedOff) + " cannot be used: that product is switched off on this server. "
+                    + "Add another credential set, such as token + account_sid, for the products that are on.");
+        }
         if (!anyVerified) {
             return rejected(String.join("; ", unverifiable) + " cannot be used alone because Exotel offers no safe way to "
                     + "verify them. Add a verifiable set such as token + account_sid.");
@@ -412,6 +425,16 @@ public class ExotelCredentialVerifier {
     /** Test entry point with a fixed client key; production calls {@link #verify(AuthCredentials, String)}. */
     Result verify(AuthCredentials creds) {
         return verify(creds, "test");
+    }
+
+    /** The product an operator switched off by leaving its base URL empty, or null when the set's product is on. */
+    private String switchedOffProduct(CredentialSet set) {
+        return switch (set) {
+            case VOICEBOT -> voicebotBases.isEmpty() ? "VoiceBot" : null;
+            case ADMIN -> adminBases.isEmpty() ? "VoiceBot Admin" : null;
+            case TOOLS_SERVER -> toolsServerBases.isEmpty() ? "Tools Server" : null;
+            default -> null;
+        };
     }
 
     /** Shape errors: the message names the set (never a value) and needs no probe, so it reveals nothing. */

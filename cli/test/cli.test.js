@@ -225,6 +225,10 @@ test('no voicebot prompt command (its MCP tool left main in CV-2864); memory com
   assert.notStrictEqual(run(['voicebot', 'prompt', '--bot-id', '1333a954-b9d4-4458-b77b-a1ab91bf719b', '--text', 'You are a friendly receptionist for a clinic.', '--dry-run']).status, 0, 'no voicebot prompt');
   assert.notStrictEqual(run(['memory', 'get', '--phone', '+919876543210']).status, 0, 'no exotel memory command');
   assert.notStrictEqual(run(['voicebot', 'memory', 'on', '--bot-id', 'abc']).status, 0, 'no voicebot memory');
+  const help = spawnSync(process.execPath, [bin, '--help'], { env, encoding: 'utf8' }).stdout;
+  assert.doesNotMatch(help, /voicebot[^\n]*\bprompt\b/, 'help does not list voicebot prompt');
+  const readme = require('fs').readFileSync(require('path').join(__dirname, '..', 'README.md'), 'utf8');
+  assert.doesNotMatch(readme, /exotel voicebot[^\n]*\\\| prompt/, 'README does not list voicebot prompt');
 });
 
 test('Windows: agents start the relay through cmd /c (exotel and npx are .cmd shims there)', () => {
@@ -257,4 +261,19 @@ test('voicebot create without --wait points at a command that exists', () => {
   const src = fs.readFileSync(path.join(__dirname, '..', 'lib', 'voicebot.js'), 'utf8');
   assert.ok(!/voicebot create --status/.test(src), 'there is no `voicebot create --status`');
   assert.match(src, /exotel mcp call exotel_voicebot_creation_status generationId=/);
+});
+
+test('logout removes a VoiceBot-only credentials file (no key:token pair)', () => {
+  const { spawnSync } = require('child_process');
+  const home = tmp();
+  const dir = path.join(home, '.config', 'exotel');
+  fs.mkdirSync(dir, { recursive: true });
+  const file = path.join(dir, 'credentials.json');
+  fs.writeFileSync(file, JSON.stringify({ voicebot_account_id: 'acme1', voicebot_api_token: 'VBTOKEN123' }), { mode: 0o600 });
+  const env = { ...process.env, HOME: home, USERPROFILE: home, EXOTEL_CONFIG_DIR: dir, NODE_NO_WARNINGS: '1' };
+  for (const k of Object.keys(env)) if (/^EXOTEL_/.test(k) && k !== 'EXOTEL_CONFIG_DIR') delete env[k];
+  const r = spawnSync(process.execPath, [path.join(__dirname, '..', 'bin', 'exotel.js'), 'logout', '--keep-agents', '--json'], { env, encoding: 'utf8' });
+  assert.strictEqual(r.status, 0, r.stdout + r.stderr);
+  assert.strictEqual(JSON.parse(r.stdout).ok, true);
+  assert.strictEqual(fs.existsSync(file), false, 'credentials file is removed');
 });

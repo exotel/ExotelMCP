@@ -134,7 +134,7 @@ function cmdLogout(flags = {}) {
   const secrets = [];
   if (c && c.source !== 'env') {
     const a = c.auth;
-    const pair = creds.apiKeyPair(a);
+    const pair = creds.apiKeyPair(a) || {}; // VoiceBot- or CQA-only logins have no key:token pair
     secrets.push(a.token, JSON.stringify(a), pair.apiKey, pair.apiToken, a.voicebot_api_token, a.calls_api_token, a.cqa_api_key);
   }
   const changed = flags['keep-agents'] ? [] : clients.uninstall({ secrets: secrets.filter(Boolean) });
@@ -537,7 +537,7 @@ SIP TRUNKING (Dynamic SIP trunks)
 AI VOICE  → exotel voice-ai --help
   exotel voice-ai connect --to <E.164> --stream-url wss://…   $   call a number, connect it to YOUR bot (Connect Voice AI)
   exotel voice-ai connect --to <E.164> --app-id <app_id>        $   …or to an App Bazaar flow with a Voicebot applet
-  exotel voicebot create | call | transcript | prompt | attach | debug   Exotel-hosted VoiceBots → exotel voicebot --help
+  exotel voicebot create | call | transcript | attach | debug            Exotel-hosted VoiceBots → exotel voicebot --help
 
 VOICE-AI PLATFORMS (already connected to Exotel)  → exotel integrate --help
   exotel integrate elevenlabs|bolna status | setup | call --agent <id> --to <E.164> [--wait] | result --id <id>
