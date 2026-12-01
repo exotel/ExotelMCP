@@ -60,6 +60,7 @@ class AiAssistToolsDisabledTest {
         ReflectionTestUtils.setField(config, "voiceBotGuideTools", mock(VoiceBotGuideTools.class));
         aiAssistService = mock(AiAssistService.class);
         ReflectionTestUtils.setField(config, "aiAssistService", aiAssistService);
+        ReflectionTestUtils.setField(config, "teBaseUrl", "https://te.example.exotel.com/voicebot"); // TE is off by default
     }
 
     @Test

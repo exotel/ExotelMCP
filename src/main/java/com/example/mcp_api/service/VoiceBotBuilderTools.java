@@ -167,7 +167,7 @@ public class VoiceBotBuilderTools {
     @Value("${exotel.voicebot.base.url:https://voicebot.in.exotel.com/voicebot/api/v2}")
     private String defaultBaseUrl;
 
-    @Value("${exotel.voicebot.te.base.url:https://voicebot-te.in.exotel.com/voicebot}")
+    @Value("${exotel.voicebot.te.base.url:}")
     private String defaultTeBaseUrl;
 
     @Autowired
@@ -778,7 +778,7 @@ public class VoiceBotBuilderTools {
                 throw new ToolError(error("UPSTREAM_REDIRECT",
                         "The API at " + target.getHost() + " answered with a redirect, which is never followed ("
                       + cause + "). Read the object back before retrying a write.",
-                        "Ask the server operator to check that VOICEBOT_BASE_URL / TE_BASE_URL is the exact API base.",
+                        "Ask the server operator to check that the configured API base URL is exact.",
                         null, null));
             }
             logger.warn("voicebot-builder {} {} unreachable: {}", method, target.getPath(), e.getMostSpecificCause().toString());

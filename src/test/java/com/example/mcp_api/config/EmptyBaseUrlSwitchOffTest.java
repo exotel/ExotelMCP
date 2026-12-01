@@ -54,10 +54,10 @@ class EmptyBaseUrlSwitchOffTest {
     }
 
     @Test
-    void withTheDefaultUrlsEveryProductIsOn() {
+    void byDefaultVoicebotAndToolsServerAreOnAndToolsExtensionIsOff() {
         Set<String> tools = listed();
-        assertTrue(count(tools, "exotel_voicebot_te_") > 0 && count(tools, "exotel_tools_server_") > 0);
-        assertTrue(tools.contains("exotel_voicebot_bot_create"));
+        assertTrue(tools.contains("exotel_voicebot_bot_create") && count(tools, "exotel_tools_server_") > 0);
+        assertEquals(0, count(tools, "exotel_voicebot_te_"), "TE has no default base");
     }
 
     @Test
