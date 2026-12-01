@@ -24,6 +24,8 @@ class ToolsetsTest {
         assertFalse(StreamableHttpConfig.inToolsets("exotel_aiassist_list_assistants", sets));
         assertFalse(StreamableHttpConfig.inToolsets("exotel_tools_server_table_list", sets));
         assertTrue(StreamableHttpConfig.inToolsets("exotel_tools_server_table_list", StreamableHttpConfig.parseToolsets("toolserver")));
+        assertTrue(StreamableHttpConfig.inToolsets("exotel_voicebot_guide", StreamableHttpConfig.parseToolsets("toolserver")));
+        assertFalse(StreamableHttpConfig.inToolsets("exotel_voicebot_list_all", StreamableHttpConfig.parseToolsets("toolserver")));
     }
 
     @Test

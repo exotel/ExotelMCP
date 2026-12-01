@@ -1,6 +1,10 @@
 package com.example.mcp_api.service;
 
+import com.example.mcp_api.auth.AuthCredentials;
 import org.junit.jupiter.api.Test;
+import org.springframework.mock.web.MockHttpServletRequest;
+import org.springframework.web.context.request.RequestContextHolder;
+import org.springframework.web.context.request.ServletRequestAttributes;
 
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -59,5 +63,19 @@ class ConnectVoiceAiGuardsTest {
                 + "&StreamUrl=wss%3A%2F%2Fbot.example.com%2Fws%3Fsample-rate%3D8000%26x%3D1"
                 + "&StatusCallbackEvents%5B%5D=answered&StatusCallbackEvents%5B%5D=terminal",
             ExotelService.buildFormData(data));
+    }
+
+    @Test
+    void asksForCallerIdWhenNeitherArgumentNorHeaderHasOne() {
+        String header = "{\"token\":\"a2V5OnRvaw==\",\"account_sid\":\"acme1\"}";
+        MockHttpServletRequest request = new MockHttpServletRequest("POST", "/mcp");
+        request.addHeader("Authorization", header);
+        request.setAttribute(AuthCredentials.REQUEST_ATTRIBUTE, AuthCredentials.parse(header));
+        RequestContextHolder.setRequestAttributes(new ServletRequestAttributes(request));
+        try {
+            assertTrue(call("+919999999999", "wss://bot.example.com/").contains("callerId is required"));
+        } finally {
+            RequestContextHolder.resetRequestAttributes();
+        }
     }
 }
