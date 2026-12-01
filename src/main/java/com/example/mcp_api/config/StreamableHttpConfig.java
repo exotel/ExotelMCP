@@ -76,6 +76,33 @@ public class StreamableHttpConfig {
     @Autowired
     private ObjectMapper objectMapper;
 
+    // A product's base URL set empty switches that product's tools off (same keys and defaults as the services;
+    // the initial values only matter when the class is built without Spring, as in unit tests).
+    @org.springframework.beans.factory.annotation.Value("${exotel.voicebot.base.url:https://voicebot.in.exotel.com/voicebot/api/v2}")
+    private String voicebotBaseUrl = "https://voicebot.in.exotel.com/voicebot/api/v2";
+
+    @org.springframework.beans.factory.annotation.Value("${exotel.tools.server.base.url:https://tools-server-prod.mum1.exotel.com}")
+    private String toolsServerBaseUrl = "https://tools-server-prod.mum1.exotel.com";
+
+    @org.springframework.beans.factory.annotation.Value("${exotel.voicebot.te.base.url:https://voicebot-te.in.exotel.com/voicebot}")
+    private String teBaseUrl = "https://voicebot-te.in.exotel.com/voicebot";
+
+    private static boolean blank(String value) {
+        return value == null || value.isBlank();
+    }
+
+    /**
+     * True when the operator switched this tool's product off by leaving its base URL empty:
+     * VOICEBOT_BASE_URL takes every exotel_voicebot_* tool, TE_BASE_URL the exotel_voicebot_te_* tools and
+     * TOOLS_SERVER_BASE_URL every exotel_tools_server_* tool. The read-only guide is never switched off.
+     */
+    boolean isSwitchedOff(String toolName) {
+        if (toolName == null || "exotel_voicebot_guide".equals(toolName)) return false;
+        if (toolName.startsWith("exotel_tools_server_")) return blank(toolsServerBaseUrl);
+        if (!toolName.startsWith("exotel_voicebot_")) return false;
+        return blank(voicebotBaseUrl) || (toolName.startsWith("exotel_voicebot_te_") && blank(teBaseUrl));
+    }
+
     /**
      * Router function for Streamable HTTP MCP endpoint
      * Handles both GET (SSE establishment) and POST (request/response) requests
@@ -237,7 +264,7 @@ public class StreamableHttpConfig {
      */
     static final Map<String, List<String>> TOOLSETS = Map.of(
         "voicebot", List.of("exotel_voicebot_"),
-        "toolserver", List.of("exotel_tools_server_"),
+        "toolserver", List.of("exotel_tools_server_", "exotel_voicebot_guide"), // the server instructions send Tools Server work to the guide first
         "calls", List.of("exotel_voice_", "exotel_connect_voice_ai", "exotel_number_get_metadata", "exotel_events_endpoint_guide"),
         "messaging", List.of("exotel_sms_", "exotel_whatsapp_", "exotel_engage_"),
         "cqa", List.of("exotel_cqa_"),
@@ -280,7 +307,8 @@ public class StreamableHttpConfig {
             Method[] methods = service.getClass().getDeclaredMethods();
             for (Method method : methods) {
                 Tool toolAnnotation = method.getAnnotation(Tool.class);
-                if (toolAnnotation != null && inToolsets(toolAnnotation.name(), toolsets)) {
+                if (toolAnnotation != null && !isSwitchedOff(toolAnnotation.name())
+                        && inToolsets(toolAnnotation.name(), toolsets)) {
                     Map<String, Object> toolInfo = new HashMap<>();
                     toolInfo.put("name", toolAnnotation.name());
                     toolInfo.put("description", withGuidePointer(toolAnnotation.name(), toolAnnotation.description()));
@@ -362,7 +390,13 @@ public class StreamableHttpConfig {
             
             Object toolResult = null;
             boolean isError = false;
-            
+
+            if (isSwitchedOff(toolName)) {
+                Map<String, Object> off = Map.of("type", "text", "text",
+                        toolName + " is switched off on this server. Do not retry it; tell the user this is not available here.");
+                return Map.of("jsonrpc", "2.0", "id", id, "result", Map.of("content", List.of(off), "isError", true));
+            }
+
             for (Object service : toolServices()) {
                 Method[] methods = service.getClass().getDeclaredMethods();
                 for (Method method : methods) {

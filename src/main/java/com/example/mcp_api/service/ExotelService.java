@@ -339,7 +339,8 @@ public class ExotelService {
 
             AuthData authData = parseAuthHeader(getCurrentAuthHeader());
             String effectiveCallerId = notBlank(callerId) ? callerId.trim() : authData.callerId();
-            if (!notBlank(effectiveCallerId))
+            // parseAuthHeader fills a missing caller_id with "default_caller"; treat that as not set.
+            if (!notBlank(effectiveCallerId) || "default_caller".equals(effectiveCallerId))
                 return "{\"message\":\"callerId is required (pass it, or set caller_id in the Authorization header)\"}";
 
             boolean useOwnCallback = notBlank(statusCallback);
