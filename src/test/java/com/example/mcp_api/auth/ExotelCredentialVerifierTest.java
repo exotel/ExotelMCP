@@ -635,4 +635,32 @@ class ExotelCredentialVerifierTest {
         ExotelCredentialVerifier v = verifierReturning(401);
         assertEquals(Outcome.REJECTED, v.verify(AuthCredentials.parse(VOICEBOT)).outcome());
     }
+    /** VOICEBOT_BASE_URL / TOOLS_SERVER_BASE_URL set empty: that product's credentials are never probed and log no one in. */
+    @Test
+    void anEmptyProductBaseSwitchesItsCredentialsOff() {
+        List<String> seen = new ArrayList<>();
+        ExotelCredentialVerifier v = new ExotelCredentialVerifier("https://api.exotel.com", "https://api.in.exotel.com",
+                "", "", "", "https://ai.uat.exotel.com/assist",
+                (url, headers) -> { seen.add(url); return ProbeResponse.json(200); }, now::get);
+
+        ExotelCredentialVerifier.Result alone = v.verify(AuthCredentials.parse(VOICEBOT));
+        assertEquals(Outcome.REJECTED, alone.outcome());
+        assertTrue(alone.message().contains("switched off"), alone.message());
+        assertTrue(seen.isEmpty(), "no probe to a switched-off product: " + seen);
+
+        ExotelCredentialVerifier.Result toolsOnly = v.verify(AuthCredentials.parse(
+                "{\"tools_server_api_key\":\"k\",\"tools_server_api_token\":\"t\",\"tools_server_tenant_id\":\"ten1\"}"));
+        assertEquals(Outcome.REJECTED, toolsOnly.outcome());
+        assertTrue(toolsOnly.message().contains("Tools Server"), toolsOnly.message());
+        assertTrue(seen.isEmpty(), "no probe to a switched-off product: " + seen);
+
+        assertEquals(Outcome.VALID, v.verify(AuthCredentials.parse(CORE.replace("}", "," + VOICEBOT.substring(1)))).outcome(),
+                "core credentials still log in; the VoiceBot set alongside them is skipped");
+        assertEquals(1, seen.size());
+        assertTrue(seen.get(0).startsWith("https://api.exotel.com/"), seen.get(0));
+
+        assertThrows(ExotelHostGuard.InvalidCredentialException.class, () -> v.verify(AuthCredentials.parse(
+                VOICEBOT.replace("}", ",\"voicebot_base_url\":\"https://voicebot.in.exotel.com/voicebot/api/v2\"}"))),
+                "a caller cannot point a switched-off product back at a base");
+    }
 }

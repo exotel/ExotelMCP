@@ -134,7 +134,7 @@ function cmdLogout(flags = {}) {
   const secrets = [];
   if (c && c.source !== 'env') {
     const a = c.auth;
-    const pair = creds.apiKeyPair(a);
+    const pair = creds.apiKeyPair(a) || {}; // VoiceBot- or CQA-only logins have no key:token pair
     secrets.push(a.token, JSON.stringify(a), pair.apiKey, pair.apiToken, a.voicebot_api_token, a.calls_api_token, a.cqa_api_key);
   }
   const changed = flags['keep-agents'] ? [] : clients.uninstall({ secrets: secrets.filter(Boolean) });

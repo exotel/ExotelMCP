@@ -258,3 +258,18 @@ test('voicebot create without --wait points at a command that exists', () => {
   assert.ok(!/voicebot create --status/.test(src), 'there is no `voicebot create --status`');
   assert.match(src, /exotel mcp call exotel_voicebot_creation_status generationId=/);
 });
+
+test('logout removes a VoiceBot-only credentials file (no key:token pair)', () => {
+  const { spawnSync } = require('child_process');
+  const home = tmp();
+  const dir = path.join(home, '.config', 'exotel');
+  fs.mkdirSync(dir, { recursive: true });
+  const file = path.join(dir, 'credentials.json');
+  fs.writeFileSync(file, JSON.stringify({ voicebot_account_id: 'acme1', voicebot_api_token: 'VBTOKEN123' }), { mode: 0o600 });
+  const env = { ...process.env, HOME: home, USERPROFILE: home, EXOTEL_CONFIG_DIR: dir, NODE_NO_WARNINGS: '1' };
+  for (const k of Object.keys(env)) if (/^EXOTEL_/.test(k) && k !== 'EXOTEL_CONFIG_DIR') delete env[k];
+  const r = spawnSync(process.execPath, [path.join(__dirname, '..', 'bin', 'exotel.js'), 'logout', '--keep-agents', '--json'], { env, encoding: 'utf8' });
+  assert.strictEqual(r.status, 0, r.stdout + r.stderr);
+  assert.strictEqual(JSON.parse(r.stdout).ok, true);
+  assert.strictEqual(fs.existsSync(file), false, 'credentials file is removed');
+});

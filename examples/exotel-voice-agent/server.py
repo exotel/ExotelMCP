@@ -228,7 +228,7 @@ class CallSession:
                 await self.on_media(ev)
             elif kind == "dtmf":
                 digit = (ev.get("dtmf") or {}).get("digit")
-                log.info("☎️  DTMF %s", digit)
+                log.info("☎️  DTMF received")  # never log the digit: callers type PINs and account numbers
                 if self.ai:
                     await self.ai_send_text(f"(The caller pressed the {digit} key on their keypad.)")
             elif kind == "mark":
