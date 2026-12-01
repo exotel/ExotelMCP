@@ -29,7 +29,7 @@ Authorization: Bearer {"voicebot_account_id":"ACCOUNT_SID","voicebot_api_key":"A
 
 ### Tools Extension (needed by `exotel_voicebot_te_*`)
 
-The server's Tools Extension base comes from its operator (`TE_BASE_URL`, default the production India stamp). If the operator switched the tools off, they return `TE_NOT_CONFIGURED` and the user asks the operator; adding a field to the envelope does not help.
+The server's Tools Extension base comes from its operator (`TE_BASE_URL`, no default). If the operator switched the tools off, they return `TE_NOT_CONFIGURED` and the user asks the operator; adding a field to the envelope does not help.
 
 | Field | Required | Meaning |
 |---|---|---|

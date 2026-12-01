@@ -167,7 +167,7 @@ public class VoiceBotBuilderTools {
     @Value("${exotel.voicebot.base.url:https://voicebot.in.exotel.com/voicebot/api/v2}")
     private String defaultBaseUrl;
 
-    @Value("${exotel.voicebot.te.base.url:https://voicebot-te.in.exotel.com/voicebot}")
+    @Value("${exotel.voicebot.te.base.url:}")
     private String defaultTeBaseUrl;
 
     @Autowired

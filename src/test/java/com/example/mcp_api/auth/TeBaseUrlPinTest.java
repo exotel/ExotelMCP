@@ -48,18 +48,16 @@ class TeBaseUrlPinTest {
                 () -> verifier("").requireKnownBaseUrls(creds(KNOWN)));
     }
 
-    /** The prod TE default is declared in three places; they must agree and pass the shared host rule. */
+    /** Tools Extension has no built-in base: it is off until the operator sets TE_BASE_URL. */
     @Test
-    void theProdDefaultIsTheSameEverywhereAndPassesTheHostGuard() throws Exception {
-        String d = ExotelCredentialVerifier.DEFAULT_TE_BASE_URL;
-        assertDoesNotThrow(() -> ExotelHostGuard.requireAllowedBaseUrl("te_base_url", d));
+    void thereIsNoDefaultTeBaseAnywhere() throws Exception {
         String props = java.nio.file.Files.readString(java.nio.file.Path.of("src/main/resources/application.properties"));
-        assertTrue(props.contains("exotel.voicebot.te.base.url=${TE_BASE_URL:" + d + "}"), "application.properties default");
-        String builder = java.nio.file.Files.readString(
-                java.nio.file.Path.of("src/main/java/com/example/mcp_api/service/VoiceBotBuilderTools.java"));
-        assertTrue(builder.contains("@Value(\"${exotel.voicebot.te.base.url:" + d + "}\")"), "VoiceBotBuilderTools default");
-        // the default is accepted when a caller echoes it back, like the voicebot and tools-server defaults
-        assertDoesNotThrow(() -> verifier(d).requireKnownBaseUrls(creds(d)));
+        assertTrue(props.contains("\nexotel.voicebot.te.base.url=${TE_BASE_URL:}\n"), "application.properties default");
+        for (String file : new String[] {"service/VoiceBotBuilderTools.java", "config/StreamableHttpConfig.java",
+                "auth/ExotelCredentialVerifier.java"}) {
+            String src = java.nio.file.Files.readString(java.nio.file.Path.of("src/main/java/com/example/mcp_api/" + file));
+            assertFalse(src.contains("voicebot-te.in.exotel.com"), file + " carries no built-in TE host");
+        }
     }
 
     @Test
