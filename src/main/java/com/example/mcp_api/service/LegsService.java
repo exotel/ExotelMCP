@@ -11,7 +11,6 @@ import org.slf4j.LoggerFactory;
 import org.springframework.ai.tool.annotation.Tool;
 import org.springframework.ai.tool.annotation.ToolParam;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.w3c.dom.Element;
 import org.w3c.dom.Node;
@@ -39,7 +38,8 @@ import java.util.regex.Pattern;
  *
  * The next call step is never in the event reply: it is ExoML sent to POST /legs/{leg_sid}/actions, and only after
  * leg_answered (actions sent while ringing are lost). exotel_legs_call_bot does that for the caller by watching the
- * leg's event history (GET /legs/{sid}/external_events), so no event server is needed for an outbound bot call.
+ * leg's event history (GET /legs/{sid}/external_events). The Legs API still requires an event endpoint: the caller gives
+ * their own (eventsUrl); this server never hosts one, so it has no unauthenticated path.
  */
 @Service
 public class LegsService {
@@ -67,32 +67,30 @@ public class LegsService {
     private final ObjectMapper om = new ObjectMapper();
     private final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build();
 
-    @Value("${exotel.legs.public-base-url:https://mcp.exotel.com}")
-    private String publicBaseUrl;
-
     @Autowired
     private VoiceBotService voiceBotService;
 
     // ======================== TOOLS ========================
 
     @Tool(name = "exotel_legs_call_bot",
-          description = "Outbound call over the Legs API + ExoML that puts a voice bot on the call, end to end, with no event server: "
+          description = "Outbound call over the Legs API + ExoML that puts a voice bot on the call, end to end: "
               + "dials the number, waits for the answer, then sends StartStream (bidirectional) to the bot. Give botId (an Exotel "
               + "VoiceBot) or streamUrl (any wss:// bot). Returns when the bot is connected (usually 1-3 s after answer) or the call "
               + "ends. Billed: it rings a real phone, so get the user's yes first. Needs an API key with Legs access and a Legs-enabled "
-              + "number as exophone (Exotel support). For an Exotel VoiceBot without Legs access use exotel_voicebot_place_call.")
+              + "number as exophone (Exotel support), and the user's own https event endpoint as eventsUrl (the Legs API requires one). For an Exotel VoiceBot without Legs access use exotel_voicebot_place_call.")
     public String callBot(
             @ToolParam(description = "Number to call, e.g. +919876543210") String to,
             @ToolParam(description = "Your Legs-enabled number (ExoPhone) to call from") String exophone,
+            @ToolParam(description = "Your public https:// endpoint that receives this call's events (the Legs API requires one; it must answer 2xx quickly). No endpoint yet: exotel_events_endpoint_guide gives a starter server.") String eventsUrl,
             @ToolParam(description = "Exotel VoiceBot ID (use this or streamUrl)", required = false) String botId,
             @ToolParam(description = "Your own bot's wss:// URL (use this or botId)", required = false) String streamUrl,
             @ToolParam(description = "Optional correlation id sent back in events (custom_param)", required = false) String customParam,
             @ToolParam(description = "Seconds to ring before giving up (10-45, default 30)", required = false) Integer ringTimeoutSec) {
         try {
+            ObjectNode body = legBody(to, exophone, eventsUrl, customParam); // input checks first: nothing is sent on bad input
             Cpaas c = cpaas();
             String url = resolveStream(botId, streamUrl);
             int ring = clamp(ringTimeoutSec, 10, 45, 30);
-            ObjectNode body = legBody(to, exophone, null, customParam);
             body.put("ring_timeout", ring);
             logger.info("Legs bot call: to={}, from={}, bot={}", mask(to), mask(exophone), botId != null ? botId : "custom");
             return om.writeValueAsString(runBotCall(api(c), body, streamXml(url), (ring + 15) * 1000L, POLL_MS));
@@ -107,18 +105,18 @@ public class LegsService {
     @Tool(name = "exotel_legs_dial",
           description = "Creates a call leg (dials a phone number or SIP address) with the Legs API. The leg only rings: send ExoML with "
               + "exotel_legs_action after it is answered (check with exotel_legs_get). Billed: get the user's yes first. eventsUrl is "
-              + "your HTTPS event endpoint; leave it empty if you will follow the call with exotel_legs_get instead.")
+              + "the user's own HTTPS event endpoint (required by the Legs API); exotel_legs_get also shows the events.")
     public String dial(
             @ToolParam(description = "Number (+919876543210) or sip:user@host to call") String to,
             @ToolParam(description = "Your Legs-enabled number (ExoPhone) to call from") String exophone,
-            @ToolParam(description = "Your public https:// event endpoint (optional)", required = false) String eventsUrl,
+            @ToolParam(description = "Your public https:// endpoint that receives this call's events (the Legs API requires one; it must answer 2xx quickly). No endpoint yet: exotel_events_endpoint_guide gives a starter server.") String eventsUrl,
             @ToolParam(description = "Optional correlation id sent back in events", required = false) String customParam,
             @ToolParam(description = "Seconds to ring (10-60, default 30)", required = false) Integer ringTimeoutSec,
             @ToolParam(description = "Maximum call length in seconds (default: account limit)", required = false) Integer timeLimitSec,
             @ToolParam(description = "true: detect answering machines (amd_enable)", required = false) Boolean amd) {
         try {
+            ObjectNode body = legBody(to, exophone, eventsUrl, customParam); // input checks first: nothing is sent on bad input
             Cpaas c = cpaas();
-            ObjectNode body = legBody(to, exophone, eventsUrl, customParam);
             body.put("ring_timeout", clamp(ringTimeoutSec, 10, 60, 30));
             if (timeLimitSec != null) body.put("time_limit", clamp(timeLimitSec, 1, 14400, 14400));
             if (Boolean.TRUE.equals(amd)) body.put("amd_enable", true);
@@ -173,7 +171,7 @@ public class LegsService {
 
     @Tool(name = "exotel_legs_get",
           description = "Gets a call leg: its details and the events so far (leg_ringing, leg_answered, stream_started, leg_terminated...), "
-              + "each with its time and whether your event endpoint accepted it. Use it to follow a leg without an event server.")
+              + "each with its time and whether your event endpoint accepted it. Use it to follow a leg from here instead of from your event endpoint's logs.")
     public String get(@ToolParam(description = "Leg SID") String legSid) {
         try {
             String sid = sid(legSid, "legSid");
@@ -209,7 +207,7 @@ public class LegsService {
               + "exotel_legs_action bridgeSid=...; a bridge has no hold music of its own (use Hold or StartPlay on a leg before joining).")
     public String bridgeCreate(
             @ToolParam(description = "Answered leg SIDs, comma-separated (2 or more)") String legSids,
-            @ToolParam(description = "Your public https:// event endpoint for bridge events (optional)", required = false) String eventsUrl,
+            @ToolParam(description = "Your public https:// endpoint for bridge events (the Legs API requires one). No endpoint yet: exotel_events_endpoint_guide.") String eventsUrl,
             @ToolParam(description = "true: record the bridge", required = false) Boolean record,
             @ToolParam(description = "Maximum participants (2-100)", required = false) Integer maxParticipants) {
         try {
@@ -350,7 +348,7 @@ public class LegsService {
             out.put("answerToStartStreamMs", ms);
             if (ms > 700)
                 out.put("latencyNote", "This tool reads the leg's event history, which shows leg_answered 1-5 s late. For StartStream within "
-                    + "700 ms, act on the pushed event: give exotel_legs_dial your own eventsUrl and send StartStream on leg_answered.");
+                    + "700 ms, act on the pushed event: have your eventsUrl server send StartStream on leg_answered (exotel_legs_dial + exotel_legs_action).");
         }
         if (answeredAt != null && streamAt != null) out.put("answerToBotMs", Duration.between(answeredAt, streamAt).toMillis());
         out.put("ok", streaming);
@@ -489,9 +487,11 @@ public class LegsService {
         return b;
     }
 
-    /** The caller's endpoint, or this server's ack-only endpoint when the caller follows the leg by polling. */
-    String eventsUrl(String eventsUrl) {
-        if (!notBlank(eventsUrl)) return trimSlash(publicBaseUrl) + "/legs/events";
+    /** The caller's own event endpoint. Required by the Legs API; this server never hosts one. */
+    static String eventsUrl(String eventsUrl) {
+        if (!notBlank(eventsUrl))
+            throw new IllegalArgumentException("eventsUrl is required: your public https:// endpoint for this call's events (the Legs API "
+                + "needs one). No endpoint yet? exotel_events_endpoint_guide gives a starter server. Nothing was sent.");
         String u = eventsUrl.trim();
         if (!u.matches("^https://[^\\s<>\"']{4,1000}$")) throw new IllegalArgumentException("eventsUrl must be a public https:// URL");
         return u;
@@ -564,7 +564,6 @@ public class LegsService {
         return d.length() <= 4 ? "****" : "****" + d.substring(d.length() - 4);
     }
 
-    private static String trimSlash(String s) { return s.endsWith("/") ? s.substring(0, s.length() - 1) : s; }
 
     static boolean notBlank(String s) { return s != null && !s.isBlank(); }
 }

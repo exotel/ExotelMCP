@@ -115,8 +115,6 @@ public class StreamableHttpConfig {
                 this::handleMcpPost)
             .andRoute(RequestPredicates.GET("/mcp"), 
                 this::handleMcpGet)
-            // Leg events from Exotel when a tool follows the leg through its event history: acknowledged and discarded.
-            .andRoute(RequestPredicates.POST("/legs/events"), request -> ServerResponse.ok().build())
             .andRoute(RequestPredicates.path("/.well-known/**"),
                 request -> ServerResponse.status(404).body(Map.of("error", "not_found")))
             .andRoute(RequestPredicates.all(),

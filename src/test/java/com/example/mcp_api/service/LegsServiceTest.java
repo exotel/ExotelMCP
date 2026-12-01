@@ -216,4 +216,24 @@ class LegsServiceTest {
     void phoneNumbersAreMaskedInLogs() {
         assertEquals("****3210", LegsService.mask("+919876543210"));
     }
+
+    // ---------------------------------------------------------------- event endpoint: always the caller's own
+
+    @Test
+    void eventsUrlIsRequiredAndMustBeHttps() {
+        for (String blank : new String[]{null, "", "  "}) {
+            IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> LegsService.eventsUrl(blank));
+            assertTrue(e.getMessage().contains("eventsUrl is required"), e.getMessage());
+        }
+        assertThrows(IllegalArgumentException.class, () -> LegsService.eventsUrl("http://example.com/events"));
+        assertEquals("https://example.com/events", LegsService.eventsUrl(" https://example.com/events "));
+    }
+
+    @Test
+    void toolsRefuseBeforeAnyRequestWhenEventsUrlIsMissing() {
+        LegsService s = new LegsService();
+        assertTrue(s.dial("+919999999999", "02048566332", "", null, null, null, null).contains("eventsUrl is required"));
+        assertTrue(s.bridgeCreate("legsid0001,legsid0002", "", null, null).contains("eventsUrl is required"));
+        assertTrue(s.callBot("+919999999999", "02048566332", "", null, "wss://bot.example.com/ws", null, null).contains("eventsUrl is required"));
+    }
 }
