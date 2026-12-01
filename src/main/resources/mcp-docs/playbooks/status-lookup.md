@@ -2,7 +2,7 @@
 topic: playbooks/status-lookup
 title: Order or booking status lookup
 description: Use when callers ask for the status of an order, booking, ticket or application by its id, and the bot must capture the id, confirm it and read back the status from a table or your API.
-tools: exotel_tools_server_table_create, exotel_tools_server_table_row_create, exotel_tools_server_tool_create, exotel_voicebot_te_route_create, exotel_voicebot_te_route_test, exotel_voicebot_te_route_attach_as_tool, exotel_tools_server_tool_version_test, exotel_tools_server_tool_update, exotel_voicebot_update_config
+tools: exotel_tools_server_table_create, exotel_tools_server_table_row_create, exotel_tools_server_tool_create, exotel_tools_server_tool_version_test, exotel_tools_server_tool_update, exotel_voicebot_update_config
 ---
 > Draft: recommended settings pending review by the voicebot team.
 
@@ -15,7 +15,7 @@ calls one tool and speaks the result.
 
 | Area | Setting | Why |
 |---|---|---|
-| Data source | `tabular_data` tool for a list you can upload; `openapi` tool for your live API; a Tools Extension route when the lookup needs several steps | One tool, one call per lookup |
+| Data source | `tabular_data` tool for a list you can upload; `openapi` tool for your live API | One tool, one call per lookup |
 | Tool speed | Backend answers in well under 10 s | 10 s is the tool deadline; a slow tool holds up the turns after it |
 | Id capture | Settings from playbooks/number-id-capture | Ids are spoken in pieces |
 | Fillers | Static, `trigger_delay_ms` 600, "Let me check that." | Covers the lookup |
@@ -24,7 +24,7 @@ calls one tool and speaks the result.
 
 ## Starter template
 
-Table route: `exotel_tools_server_table_create` with columns
+Table option: `exotel_tools_server_table_create` with columns
 `[{"name": "order_id", "type": "string", "searchable": true}, {"name": "status", "type": "string"},
 {"name": "eta", "type": "string"}]`, rows via `exotel_tools_server_table_row_create` (store ids in one format,
 for example upper case with no spaces). Then `exotel_tools_server_tool_create`, type `tabular_data`:
@@ -33,9 +33,7 @@ for example upper case with no spaces). Then `exotel_tools_server_tool_create`, 
 {"data_table_id": "TABLE_ID", "operation": "search", "searchable_columns": ["order_id"], "default_limit": 1}
 ```
 
-API route: type `openapi` with one operation, `servers[0].url` set to your API, `order_id` as a required string.
-Multi-step route: `exotel_voicebot_te_route_create`, `exotel_voicebot_te_route_test`, then
-`exotel_voicebot_te_route_attach_as_tool`.
+API option: type `openapi` with one operation, `servers[0].url` set to your API, `order_id` as a required string.
 
 Test with `exotel_tools_server_tool_version_test` (`{"order_id": "FC1001"}`), activate with
 `exotel_tools_server_tool_update`, then `exotel_voicebot_update_config`:

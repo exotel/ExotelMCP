@@ -778,7 +778,7 @@ public class VoiceBotBuilderTools {
                 throw new ToolError(error("UPSTREAM_REDIRECT",
                         "The API at " + target.getHost() + " answered with a redirect, which is never followed ("
                       + cause + "). Read the object back before retrying a write.",
-                        "Ask the server operator to check that VOICEBOT_BASE_URL / TE_BASE_URL is the exact API base.",
+                        "Ask the server operator to check that the configured API base URL is exact.",
                         null, null));
             }
             logger.warn("voicebot-builder {} {} unreachable: {}", method, target.getPath(), e.getMostSpecificCause().toString());

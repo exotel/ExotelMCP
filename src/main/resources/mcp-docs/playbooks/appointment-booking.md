@@ -2,7 +2,7 @@
 topic: playbooks/appointment-booking
 title: Appointment booking and rescheduling
 description: Use when the bot books, reschedules or cancels appointments through several tool calls (find slots, book, change), must cope with callers changing their answers, and must confirm before committing.
-tools: exotel_voicebot_te_route_create, exotel_voicebot_te_route_attach_as_tool, exotel_voicebot_catalog_llm_models, exotel_tools_server_tool_create, exotel_tools_server_tool_version_test, exotel_tools_server_tool_update, exotel_voicebot_update_config
+tools: exotel_voicebot_catalog_llm_models, exotel_tools_server_tool_create, exotel_tools_server_tool_version_test, exotel_tools_server_tool_update, exotel_voicebot_update_config
 ---
 > Draft: recommended settings pending review by the voicebot team.
 
@@ -16,7 +16,6 @@ the bot writes the booking to your system.
 | Area | Setting | Why |
 |---|---|---|
 | Tools | `find_slots(date, service)`, `book_slot(slot_id, name, phone)`, `change_booking(booking_id, action, slot_id)`, each an `openapi` tool | One clear job per tool; the model chains them in order |
-| Multi-step logic | A Tools Extension route (`exotel_voicebot_te_route_create`, then `exotel_voicebot_te_route_attach_as_tool`) when one booking needs several backend calls | Keeps the bot's tool list short |
 | Today's date | Return `today` (date and weekday) from the `session_start` webhook as an entity | The model cannot resolve "next Tuesday" without it |
 | LLM | A model with strong tool calling from `exotel_voicebot_catalog_llm_models`, plus `fallback_llm_config` | Several tool calls per call |
 | Fillers | Static, `trigger_delay_ms` 600, "Let me check the calendar." | Covers slot lookups |
