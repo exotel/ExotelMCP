@@ -225,6 +225,10 @@ test('no voicebot prompt command (its MCP tool left main in CV-2864); memory com
   assert.notStrictEqual(run(['voicebot', 'prompt', '--bot-id', '1333a954-b9d4-4458-b77b-a1ab91bf719b', '--text', 'You are a friendly receptionist for a clinic.', '--dry-run']).status, 0, 'no voicebot prompt');
   assert.notStrictEqual(run(['memory', 'get', '--phone', '+919876543210']).status, 0, 'no exotel memory command');
   assert.notStrictEqual(run(['voicebot', 'memory', 'on', '--bot-id', 'abc']).status, 0, 'no voicebot memory');
+  const help = spawnSync(process.execPath, [bin, '--help'], { env, encoding: 'utf8' }).stdout;
+  assert.doesNotMatch(help, /voicebot[^\n]*\bprompt\b/, 'help does not list voicebot prompt');
+  const readme = require('fs').readFileSync(require('path').join(__dirname, '..', 'README.md'), 'utf8');
+  assert.doesNotMatch(readme, /exotel voicebot[^\n]*\\\| prompt/, 'README does not list voicebot prompt');
 });
 
 test('Windows: agents start the relay through cmd /c (exotel and npx are .cmd shims there)', () => {
