@@ -383,7 +383,11 @@ public class VoiceBotService {
         String authErr = requireVoiceBotCreds();
         if (authErr != null) throw new IllegalStateException(authErr);
         validateId(voiceBotId, "voiceBotId");
-        String dpBase = getVoicebotBaseUrl().replaceFirst("/api/v\\d+$", "/api/v1");
+        String base = getVoicebotBaseUrl();
+        // An empty VOICEBOT base URL switches VoiceBot off on this server (#36).
+        if (base == null || base.isBlank())
+            throw new IllegalStateException("VoiceBot is not available on this server. Pass streamUrl (wss://…) instead of botId.");
+        String dpBase = base.replaceFirst("/api/v\\d+$", "/api/v1");
         String dpEndpointUrl = dpBase + "/accounts/" + getAccountId() + "/bots/" + voiceBotId + "/dp-endpoint";
         HttpHeaders dpHeaders = new HttpHeaders();
         dpHeaders.set("Authorization", "Basic " + basicToken());

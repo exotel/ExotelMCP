@@ -125,6 +125,7 @@ public class LegsService {
             Resp r = api(c).call("POST", "/legs", om.writeValueAsString(body));
             if (!r.ok()) return failure("Dial", r);
             String leg = data(r).path("leg_sid").asText("");
+            logger.info("Legs dial: legSid={}, to={}, from={}", leg, mask(to), mask(exophone));
             ObjectNode out = om.createObjectNode();
             out.put("legSid", leg);
             out.put("eventsUrl", body.path("leg_event_endpoint").asText());
@@ -133,6 +134,7 @@ public class LegsService {
         } catch (IllegalArgumentException | IllegalStateException e) {
             return "Error: " + e.getMessage();
         } catch (Exception e) {
+            logger.warn("exotel_legs_dial failed: {}", e.toString());
             return "Error: " + e.getMessage();
         }
     }
@@ -155,13 +157,16 @@ public class LegsService {
             Cpaas c = cpaas();
             Resp r = api(c).call("POST", (bridge ? "/bridges/" : "/legs/") + sid + "/actions", actionBody(exoml.trim(), customParam));
             if (!r.ok()) return failure("Action", r);
+            String actionSid = data(r).path("action_sid").asText("");
+            logger.info("Legs action: {}={}, actions={}, actionSid={}", bridge ? "bridgeSid" : "legSid", sid, String.join(",", actions), actionSid);
             ObjectNode out = om.createObjectNode();
             out.put("sent", String.join(", ", actions));
-            out.put("actionSid", data(r).path("action_sid").asText(""));
+            out.put("actionSid", actionSid);
             return om.writeValueAsString(out);
         } catch (IllegalArgumentException | IllegalStateException e) {
             return "Error: " + e.getMessage();
         } catch (Exception e) {
+            logger.warn("exotel_legs_action failed: {}", e.toString());
             return "Error: " + e.getMessage();
         }
     }
@@ -194,6 +199,7 @@ public class LegsService {
         } catch (IllegalArgumentException | IllegalStateException e) {
             return "Error: " + e.getMessage();
         } catch (Exception e) {
+            logger.warn("exotel_legs_get failed: {}", e.toString());
             return "Error: " + e.getMessage();
         }
     }
@@ -217,13 +223,16 @@ public class LegsService {
             if (maxParticipants != null) body.put("max_participants", clamp(maxParticipants, 2, 100, 10));
             Resp r = api(cpaas()).call("POST", "/bridges", om.writeValueAsString(body));
             if (!r.ok()) return failure("Create bridge", r);
+            String bridgeSid = data(r).path("bridge_sid").asText(data(r).path("sid").asText(""));
+            logger.info("Legs bridge: bridgeSid={}, legs={}", bridgeSid, legs.size());
             ObjectNode out = om.createObjectNode();
-            out.put("bridgeSid", data(r).path("bridge_sid").asText(data(r).path("sid").asText("")));
+            out.put("bridgeSid", bridgeSid);
             out.set("response", data(r));
             return om.writeValueAsString(out);
         } catch (IllegalArgumentException | IllegalStateException e) {
             return "Error: " + e.getMessage();
         } catch (Exception e) {
+            logger.warn("exotel_legs_bridge_create failed: {}", e.toString());
             return "Error: " + e.getMessage();
         }
     }
