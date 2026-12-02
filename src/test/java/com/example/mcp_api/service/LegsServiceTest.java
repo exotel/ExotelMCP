@@ -285,6 +285,11 @@ class LegsServiceTest {
     }
 
     @Test
+    void callBotReturnsBeforeCommonSixtySecondTimeouts() {
+        assertTrue(LegsService.MAX_CALL_BOT_MS + 2 * 8_000 < 60_000, "budget + last poll + hangup stay under ALB idle / MCP client timeouts");
+    }
+
+    @Test
     void pollingStaysInsideTheAccountRateLimit() {
         assertTrue(60_000 / LegsService.POLL_MS <= 60, "at most ~60 event reads a minute per call (limit 100/min)");
     }

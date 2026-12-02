@@ -63,6 +63,9 @@ public class LegsService {
     static final long MAX_BACKOFF_MS = 8000;
     /** StartStream tries on 429/5xx; the caller is already listening, so keep it short. */
     static final int START_STREAM_ATTEMPTS = 3;
+    /** call_bot returns within this time, under the usual 60 s proxy/ALB idle and MCP client timeouts; a call still ringing
+     *  then is reported with its legSid to follow with exotel_legs_get. */
+    static final long MAX_CALL_BOT_MS = 40_000;
 
     static final Set<String> ENDED = Set.of("leg_terminated", "leg_failed_to_create", "leg_failed", "leg_disconnected", "leg_completed");
 
@@ -87,7 +90,7 @@ public class LegsService {
             @ToolParam(description = "Exotel VoiceBot ID (use this or streamUrl)", required = false) String botId,
             @ToolParam(description = "Your own bot's wss:// URL (use this or botId)", required = false) String streamUrl,
             @ToolParam(description = "Optional correlation id sent back in events (custom_param)", required = false) String customParam,
-            @ToolParam(description = "Seconds to ring before giving up (10-45, default 30)", required = false) Integer ringTimeoutSec) {
+            @ToolParam(description = "Seconds to ring before giving up (10-45, default 30). The tool itself returns within about 40 s; a call still ringing then is reported with its legSid (follow it with exotel_legs_get)", required = false) Integer ringTimeoutSec) {
         try {
             ObjectNode body = legBody(to, exophone, eventsUrl, customParam); // input checks first: nothing is sent on bad input
             Cpaas c = cpaas();
@@ -95,7 +98,7 @@ public class LegsService {
             int ring = clamp(ringTimeoutSec, 10, 45, 30);
             body.put("ring_timeout", ring);
             logger.info("Legs bot call: account={}, to={}, from={}, bot={}", c.accountSid(), mask(to), mask(exophone), botId != null ? botId : "custom");
-            ObjectNode out = runBotCall(api(c), body, streamXml(url), (ring + 15) * 1000L, POLL_MS);
+            ObjectNode out = runBotCall(api(c), body, streamXml(url), Math.min((ring + 15) * 1000L, MAX_CALL_BOT_MS), POLL_MS);
             logger.info("Legs bot call done: account={}, legSid={}, answered={}, botConnected={}, hungUp={}, error={}", c.accountSid(),
                 out.path("legSid").asText("-"), out.path("answered").asBoolean(), out.path("botConnected").asBoolean(),
                 out.path("hungUp").asBoolean(), out.path("error").asText("-"));
@@ -415,7 +418,7 @@ public class LegsService {
     Api api(Cpaas c) {
         return (method, path, json) -> {
             HttpRequest.Builder b = HttpRequest.newBuilder(URI.create(c.base() + "/v2/accounts/" + c.accountSid() + path))
-                .timeout(Duration.ofSeconds(20))
+                .timeout(Duration.ofSeconds(8)) // with MAX_CALL_BOT_MS keeps call_bot under ~56 s worst case
                 .header("Authorization", "Basic " + c.basic())
                 .header("Accept", "application/json");
             if (json != null) b.header("Content-Type", "application/json").method(method, HttpRequest.BodyPublishers.ofString(json));
