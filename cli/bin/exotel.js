@@ -95,6 +95,7 @@ async function cmdLogin(flags) {
   if (!apiDomain) throw new CliError(`Unknown region "${regionIn}". Use in or sg, or pass --api-domain.`, EXIT.USAGE);
   const callerId = await get('caller-id', 'EXOTEL_CALLER_ID', 'Default caller ID / ExoPhone (E.164, optional)', { optional: true });
   const whatsappFrom = await get('whatsapp-from', 'EXOTEL_WHATSAPP_FROM', 'WhatsApp sender number (optional)', { optional: true });
+  if (flags['cqa-api-key'] && flags['cqa-api-key'] !== true) process.stderr.write('Note: --cqa-api-key is visible in shell history and process lists; prefer EXOTEL_CQA_API_KEY.\n');
   const cqaApiKey = flags['cqa-api-key'] || env.EXOTEL_CQA_API_KEY || '';
   if (!accountSid || !apiKey || !apiToken) throw new CliError('Account SID, API key and API token are required.', EXIT.USAGE);
 

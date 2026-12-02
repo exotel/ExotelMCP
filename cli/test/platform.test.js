@@ -82,6 +82,24 @@ test('leg action dry-run targets the cpaas host and carries the XML', async () =
   assert.strictEqual(r.json.kind, 'live');
 });
 
+test('leg play/record secrets: never shown in --dry-run; read from env vars', async () => {
+  let r = await cli(['leg', 'record', '--leg', 'abc123', '--storage', 's3', '--storage-url', 'https://b.example.com/x', '--storage-key', 'AKIAEXAMPLEKEY1', '--storage-token', 'SECRETTOKEN12345', '--dry-run']);
+  assert.strictEqual(r.code, 0, r.stdout);
+  assert.ok(!r.stdout.includes('AKIAEXAMPLEKEY1') && !r.stdout.includes('SECRETTOKEN12345'), r.stdout);
+  assert.match(r.json.request.body.exoml, /storageURLKey="<hidden>"/);
+  r = await new Promise((resolve) => {
+    const p = spawn(process.execPath, [BIN, 'leg', 'play', '--leg', 'abc123', '--url', 'https://a.example.com/m.wav', '--username', 'u', '--dry-run', '--json'], {
+      env: { ...process.env, EXOTEL_AUTH_JSON: JSON.stringify(AUTH), EXOTEL_CONFIG_DIR: '/nonexistent', EXOTEL_PLAY_PASSWORD: 'PLAYPASS9876' }, stdio: ['pipe', 'pipe', 'pipe'] });
+    let out = '';
+    p.stdout.on('data', (d) => (out += d));
+    p.stdin.end();
+    p.on('close', (code) => resolve({ code, json: JSON.parse(out), stdout: out }));
+  });
+  assert.strictEqual(r.code, 0);
+  assert.match(r.json.request.body.exoml, /password="<hidden>"/, 'the env password is used (and hidden)');
+  assert.ok(!r.stdout.includes('PLAYPASS9876'));
+});
+
 // ---------------------------------------------------------------- trunk / numbers / safety
 
 test('trunk setup dry-run plans every documented call in order', async () => {
