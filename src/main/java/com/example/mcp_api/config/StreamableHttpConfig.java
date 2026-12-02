@@ -42,6 +42,9 @@ public class StreamableHttpConfig {
     private com.example.mcp_api.service.CqaService cqaService;
 
     @Autowired
+    private com.example.mcp_api.service.LegsService legsService;
+
+    @Autowired
     private com.example.mcp_api.service.VoiceBotService voiceBotService;
 
     @Autowired
@@ -245,8 +248,10 @@ public class StreamableHttpConfig {
      * adds aiAssistService back here, in the same PR.
      */
     private Object[] toolServices() {
-        return new Object[] {exotelService, quickAudioService, cqaService, voiceBotService, voiceBotAdminTools,
-                voiceBotBuilderTools, setupTools, voiceBotToolsService, engageService, whatsAppService, voiceBotGuideTools};
+        // Skip a service that is not wired (unit tests build this config by hand with only some services).
+        return java.util.stream.Stream.of(exotelService, quickAudioService, cqaService, voiceBotService, voiceBotAdminTools,
+                voiceBotBuilderTools, setupTools, voiceBotToolsService, engageService, whatsAppService, voiceBotGuideTools, legsService)
+            .filter(java.util.Objects::nonNull).toArray();
     }
 
     /**
@@ -264,7 +269,8 @@ public class StreamableHttpConfig {
         "messaging", List.of("exotel_sms_", "exotel_whatsapp_", "exotel_engage_"),
         "cqa", List.of("exotel_cqa_"),
         "aiassist", List.of("exotel_aiassist_"),
-        "audio", List.of("exotel_audio_"));
+        "audio", List.of("exotel_audio_"),
+        "legs", List.of("exotel_legs_", "exotel_events_endpoint_guide"));
     static final java.util.Set<String> ALWAYS = java.util.Set.of("exotel_setup_guide", "exotel_build_config");
 
     static java.util.Set<String> parseToolsets(String raw) {
