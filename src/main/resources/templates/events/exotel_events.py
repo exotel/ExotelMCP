@@ -79,16 +79,34 @@ class Handler(BaseHTTPRequestHandler):
     def reply(self, code):
         self.send_response(code); self.send_header("Content-Length", "0"); self.end_headers()
 
+    def read_body(self):
+        """The request body: Content-Length or chunked. None when it is larger than MAX_BODY; ValueError when malformed."""
+        if "chunked" in (self.headers.get("Transfer-Encoding") or "").lower():
+            out = b""
+            while True:
+                size = int(self.rfile.readline(64).split(b";")[0].strip(), 16)
+                if size == 0:
+                    while self.rfile.readline(1024).strip():  # trailers, then the blank line
+                        pass
+                    return out
+                if len(out) + size > MAX_BODY:
+                    return None
+                out += self.rfile.read(size)
+                self.rfile.readline(8)  # CRLF after each chunk
+        length = int(self.headers.get("Content-Length", "0"))
+        if length < 0:
+            raise ValueError("negative Content-Length")
+        return None if length > MAX_BODY else self.rfile.read(length)
+
     def do_POST(self):
         if not authorized(self):
             return self.reply(401)
         try:
-            length = int(self.headers.get("Content-Length", "0"))
+            body = self.read_body()
         except ValueError:
             return self.reply(400)
-        if length < 0 or length > MAX_BODY:
+        if body is None:
             return self.reply(413)
-        body = self.rfile.read(length)
         self.reply(200)                                      # 1) ack immediately
         try:
             event = json.loads(body)
