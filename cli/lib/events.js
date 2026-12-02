@@ -177,8 +177,8 @@ async function handle(event) {
       break;
     case 'leg_answered':
       // Hand the call to your bot at once (no greeting: the bot speaks first). Act only after leg_answered: actions sent while ringing are lost.
+      // No BOT_WSS: only acknowledge. Whatever placed the call (exotel voice-ai call, exotel_legs_call_bot) starts the bot itself.
       if (BOT_WSS) await legAction(leg, \`<Flow><StartStream streamType="bidirectional" streamUrl="\${xmlAttr(BOT_WSS)}"/></Flow>\`, 'stream');
-      else await legAction(leg, '<Flow><Say>Hello from your Exotel event endpoint.</Say></Flow>', 'hello');
       break;
     case 'leg_terminated':
     case 'leg_failed_to_create':
@@ -288,13 +288,14 @@ def handle(event):
         if BOT_WSS:  # hand the call to your bot at once (no greeting: the bot speaks first)
             url = xml_escape(BOT_WSS, {'"': "&quot;", "'": "&apos;"})
             leg_action(leg, f'<Flow><StartStream streamType="bidirectional" streamUrl="{url}"/></Flow>', "stream")
-        else:
-            leg_action(leg, "<Flow><Say>Hello from your Exotel event endpoint.</Say></Flow>", "hello")
+        # No BOT_WSS: only acknowledge. Whatever placed the call (exotel voice-ai call, exotel_legs_call_bot) starts the bot itself.
     elif name in ("leg_terminated", "leg_failed_to_create"):
         print("call ended", leg, data.get("terminal_status"))
 
 
 class Handler(BaseHTTPRequestHandler):
+    timeout = 10  # seconds per socket read: a client that stops sending cannot hold the server
+
     def reply(self, code):
         self.send_response(code); self.send_header("Content-Length", "0"); self.end_headers()
 
