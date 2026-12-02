@@ -17,17 +17,39 @@ function onPath(cmd) {
   return r.status === 0;
 }
 
+/** Version of the `exotel` on PATH, or '' when it cannot be read. */
+function installedVersion() {
+  const r = spawnSync('exotel', ['--version'], { encoding: 'utf8', timeout: 5000, shell: process.platform === 'win32' });
+  return r.status === 0 ? String(r.stdout || '').trim() : '';
+}
+
 function appSupport(...p) {
   if (process.platform === 'darwin') return path.join(HOME, 'Library', 'Application Support', ...p);
   if (process.platform === 'win32') return path.join(process.env.APPDATA || path.join(HOME, 'AppData', 'Roaming'), ...p);
   return path.join(process.env.XDG_CONFIG_HOME || path.join(HOME, '.config'), ...p);
 }
 
-function backup(file) {
+/** Copy the file aside before changing it; `scrub` strings (old tokens) are blanked in the copy. */
+function backup(file, scrub = []) {
   if (!fs.existsSync(file)) return null;
   const b = `${file}.bak-${new Date().toISOString().replace(/[:.]/g, '-')}`;
   fs.copyFileSync(file, b);
+  const subs = scrub.filter((x) => x && x.length >= 8);
+  if (subs.length) {
+    let text = fs.readFileSync(b, 'utf8');
+    for (const x of subs) text = text.split(x).join('<removed by exotel init>');
+    fs.writeFileSync(b, text, { mode: 0o600 });
+  }
   return b;
+}
+
+/** Every string value inside an old entry's headers/env, as it appears in the JSON file (escaped). */
+function tokenStrings(entry) {
+  const outv = [];
+  for (const k of ['headers', 'env']) {
+    for (const v of Object.values((entry && entry[k]) || {})) if (typeof v === 'string') outv.push(v, JSON.stringify(v).slice(1, -1));
+  }
+  return outv;
 }
 
 function readJson(file) {
@@ -41,17 +63,25 @@ function readJson(file) {
   }
 }
 
+/**
+ * CLI 0.1.x wrote the full credentials into agent configs (an Authorization header, or AUTH_HEADER for mcp-remote).
+ * Such an entry is always replaced, --force or not, so upgrading does not leave the API token behind.
+ */
+const carriesToken = (text) => /Authorization|AUTH_HEADER|http_headers/i.test(String(text || ''));
+
 function writeJsonEntry(file, rootKey, name, entry, { force, dryRun }) {
   const cfg = readJson(file);
   cfg[rootKey] = cfg[rootKey] || {};
   const existed = Object.prototype.hasOwnProperty.call(cfg[rootKey], name);
-  if (existed && !force) return { file, status: 'exists', hint: 'pass --force to replace it' };
+  const legacy = existed && carriesToken(JSON.stringify(cfg[rootKey][name]));
+  if (existed && !force && !legacy) return { file, status: 'exists', hint: 'pass --force to replace it' };
+  const scrub = legacy ? tokenStrings(cfg[rootKey][name]) : [];
   cfg[rootKey][name] = entry;
   if (dryRun) return { file, status: existed ? 'would-replace' : 'would-add' };
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  const bak = backup(file);
+  const bak = backup(file, scrub);
   fs.writeFileSync(file, JSON.stringify(cfg, null, 2) + '\n', { mode: 0o600 });
-  return { file, status: existed ? 'replaced' : 'added', backup: bak };
+  return { file, status: existed ? 'replaced' : 'added', backup: bak, ...(legacy ? { note: 'removed the API token an older exotel CLI stored here' } : {}) };
 }
 
 function tomlString(s) {
@@ -70,10 +100,14 @@ function normToolsets(v) {
  * How agents start the relay: the installed `exotel` if it is on PATH, otherwise via npx. Toolsets keep the agent's
  * tool list small. On Windows both are .cmd shims that agents cannot start directly, so they run through `cmd /c`.
  */
-function proxyCommand(toolsets, platform = process.platform) {
+function proxyCommand(toolsets, platform = process.platform, installed = installedVersion) {
   const ts = normToolsets(toolsets);
   const extra = ts ? ['--toolsets', ts] : [];
-  const pc = onPath('exotel') ? { command: 'exotel', args: ['mcp', 'proxy', ...extra] } : { command: 'npx', args: ['-y', 'exotel-cli', 'mcp', 'proxy', ...extra] };
+  // --toolsets is new in this version: an older `exotel` on PATH would refuse it and the agent would get no tools.
+  const own = require('../package.json').version;
+  const useInstalled = onPath('exotel') && (!ts || installed() === own);
+  const pc = useInstalled ? { command: 'exotel', args: ['mcp', 'proxy', ...extra] }
+    : { command: 'npx', args: ['-y', ts ? `exotel-cli@${own}` : 'exotel-cli', 'mcp', 'proxy', ...extra] };
   return platform === 'win32' ? { command: 'cmd', args: ['/c', pc.command, ...pc.args] } : pc;
 }
 
@@ -83,12 +117,14 @@ const CLIENTS = {
     detect: () => onPath('claude'),
     install(ctx) {
       const scope = ctx.scope === 'project' ? 'project' : ctx.scope === 'local' ? 'local' : 'user';
-      const exists = claude(['mcp', 'get', ctx.name]).status === 0;
+      const got = claude(['mcp', 'get', ctx.name]);
+      const exists = got.status === 0;
+      const legacy = exists && carriesToken(got.stdout);
       const pc = proxyCommand(ctx.toolsets);
       const addArgs = ['mcp', 'add', ctx.name, '--scope', scope, '--', pc.command, ...pc.args];
       if (ctx.dryRun) return { command: `claude ${addArgs.join(' ')}`, status: exists ? 'would-replace' : 'would-add' };
       if (exists) {
-        if (!ctx.force) return { status: 'exists', hint: `"${ctx.name}" is already registered in Claude Code; pass --force to replace it` };
+        if (!ctx.force && !legacy) return { status: 'exists', hint: `"${ctx.name}" is already registered in Claude Code; pass --force to replace it` };
         claude(['mcp', 'remove', ctx.name, '-s', scope]);
       }
       const r = claude(addArgs);
@@ -140,7 +176,10 @@ const CLIENTS = {
       const lines = current.split(/\r?\n/);
       const start = lines.findIndex((l) => l.trim() === header);
       const existed = start >= 0;
-      if (existed && !ctx.force) return { file, status: 'exists', hint: 'pass --force to replace it' };
+      let blockEnd = lines.findIndex((l, i) => i > start && /^\s*\[/.test(l));
+      if (blockEnd < 0) blockEnd = lines.length;
+      const legacy = existed && carriesToken(lines.slice(start, blockEnd).join('\n'));
+      if (existed && !ctx.force && !legacy) return { file, status: 'exists', hint: 'pass --force to replace it' };
       if (ctx.dryRun) return { file, status: existed ? 'would-replace' : 'would-add' };
       let next;
       if (existed) {
@@ -151,9 +190,9 @@ const CLIENTS = {
         next = (current && !current.endsWith('\n') ? current + '\n' : current) + (current ? '\n' : '') + block;
       }
       fs.mkdirSync(path.dirname(file), { recursive: true });
-      const bak = backup(file);
+      const bak = backup(file, legacy ? lines.slice(start, blockEnd).filter((l) => carriesToken(l)) : []);
       fs.writeFileSync(file, next, { mode: 0o600 });
-      return { file, status: existed ? 'replaced' : 'added', backup: bak, next: 'Restart Codex' };
+      return { file, status: existed ? 'replaced' : 'added', backup: bak, next: 'Restart Codex', ...(legacy ? { note: 'removed the API token an older exotel CLI stored here' } : {}) };
     },
   },
 };

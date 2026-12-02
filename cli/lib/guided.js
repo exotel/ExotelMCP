@@ -44,8 +44,16 @@ async function callerId(flags) {
     const want = String(flags['caller-id']);
     const last10 = (n) => String(n).replace(/\D/g, '').slice(-10);
     if (!flags['dry-run']) {
-      const nums = await ui.spin('Checking the caller ID…', require('./voicebot').listAllNumbers(requireAuth()));
-      if (nums.length && !nums.some((n) => last10(n.phone_number) === last10(want))) {
+      // Best effort: refuse only when the list loaded and the number is not in it. A failed lookup (VoiceBot-only
+      // login, a key without number access, a passing 5xx or timeout) must not stop the call.
+      let nums = [];
+      try {
+        nums = await ui.spin('Checking the caller ID…', require('./voicebot').listAllNumbers(requireAuth()));
+      } catch (e) {
+        process.stderr.write(ui.c.yellow(`  Could not check the caller ID (${e.message}); calling anyway.\n`, process.stderr));
+      }
+      // The lookup reads at most 50 pages (5,000 numbers): with that many, a miss may just be on a later page.
+      if (nums.length && nums.length < 5000 && !nums.some((n) => last10(n.phone_number) === last10(want))) {
         throw new CliError(`${want} is not an ExoPhone on this account, so Exotel cannot call from it. `
           + `Use one of yours (exotel numbers list), e.g. ${nums.slice(0, 3).map((n) => n.phone_number).join(', ')}. `
           + 'Any number can be the one you call (--to).', EXIT.USAGE);

@@ -29,6 +29,13 @@ const RESULT = {
   timeout: 'Stopped waiting; the call may still be running.',
 };
 
+/** An error's message plus its cause (Node's fetch says only "fetch failed"; the cause says ECONNREFUSED, ENOTFOUND…). */
+function errorText(e) {
+  const c = e && e.cause;
+  const why = c ? (c.code || c.message || String(c)) : '';
+  return `${(e && e.message) || e}${why && !String(e && e.message).includes(why) ? ` (${why})` : ''}`;
+}
+
 const clock = (ms) => {
   const s = Math.max(0, Math.round(ms / 1000));
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
@@ -43,6 +50,7 @@ async function follow(poll, { timeoutSec = 300, intervalMs = 3000 } = {}) {
   let last = null;
   let lastPrint = t0;
   let data = null;
+  let lastError = null;
   const spinBefore = process.env.EXOTEL_NO_SPIN;
   process.env.EXOTEL_NO_SPIN = '1'; // the status lines are the progress; no spinner between them
   try {
@@ -50,8 +58,11 @@ async function follow(poll, { timeoutSec = 300, intervalMs = 3000 } = {}) {
     let status = null;
     try {
       ({ status, data } = await poll());
+      lastError = null;
     } catch (e) {
-      info(`  [${clock(Date.now() - t0)}] could not read the call status (${e.message}); retrying`);
+      lastError = errorText(e);
+      info(`  [${clock(Date.now() - t0)}] could not read the call status (${lastError}); retrying`);
+      lastPrint = Date.now();
     }
     const key = status && String(status).toLowerCase();
     if (key && key !== last) {
@@ -65,7 +76,7 @@ async function follow(poll, { timeoutSec = 300, intervalMs = 3000 } = {}) {
     if (key && TERMINAL.test(key)) return { status: key, data, seconds: Math.round((Date.now() - t0) / 1000) };
     await new Promise((r) => setTimeout(r, intervalMs));
   }
-  return { status: 'timeout', data, seconds: timeoutSec };
+  return { status: 'timeout', data, seconds: timeoutSec, ...(lastError ? { lastError } : {}) };
   } finally {
     if (spinBefore === undefined) delete process.env.EXOTEL_NO_SPIN; else process.env.EXOTEL_NO_SPIN = spinBefore;
   }
@@ -92,4 +103,4 @@ function nextSteps(status, callSid, { voicebot = false } = {}) {
   return steps;
 }
 
-module.exports = { follow, summary, nextSteps, info, TERMINAL };
+module.exports = { errorText, follow, summary, nextSteps, info, TERMINAL };

@@ -89,6 +89,9 @@ const LEG_SID = /^[A-Za-z0-9_-]{1,64}$/;
  * Sends ExoML to a leg (POST /legs/<leg_sid>/actions), approved by the command's confirmation. The leg SID can come
  * from an event body, which anyone who knows the tunnel URL can post, so only a plain SID is ever put in the URL.
  */
+/** Timeline row for a Legs action; a failure keeps Exotel's error code and message. */
+const actRow = (action, r) => ({ action, status: r.status, ...(r.ok ? {} : { code: r.code, error: r.message || r.hint }) });
+
 function legActor(a, send = (req) => rest.send(req)) {
   return (leg, xml, tag) => {
     if (!LEG_SID.test(String(leg || ''))) return Promise.resolve({ ok: false, status: 'skipped (not a leg SID)' });
@@ -138,12 +141,12 @@ async function voiceAiViaLegs(flags) {
         timeline.push({ at: rec.received_at, event: e.event_name, state: d.state, error: e.event_data && e.event_data.error });
         info(`  ${rec.received_at.slice(11, 23)} ${e.event_name}`);
         if (e.event_name === 'leg_answered' && !rec.duplicate) {
-          if (sayXml) timeline.push({ action: 'Say', status: (await act(legSid, sayXml, 'greeting')).status });
-          timeline.push({ action: 'StartStream', status: (await act(legSid, streamXml, 'start-stream')).status });
+          if (sayXml) timeline.push(actRow('Say', await act(legSid, sayXml, 'greeting')));
+          timeline.push(actRow('StartStream', await act(legSid, streamXml, 'start-stream')));
         }
         if (e.event_name === 'say_completed') sayDone = true;
         // Stop the greeting only if it is still playing (StopSay after say_completed returns invalid_request).
-        if (e.event_name === 'stream_started' && sayXml && !sayDone && !rec.duplicate) timeline.push({ action: 'StopSay', status: (await act(legSid, '<Flow><StopSay/></Flow>', 'stop-greeting')).status });
+        if (e.event_name === 'stream_started' && sayXml && !sayDone && !rec.duplicate) timeline.push(actRow('StopSay', await act(legSid, '<Flow><StopSay/></Flow>', 'stop-greeting')));
         if (/^(leg_terminated|leg_failed_to_create)$/.test(e.event_name)) finish();
       },
     });
@@ -275,6 +278,7 @@ async function voiceAi(sub, flags) {
   const progress = require('../progress');
   const r = await progress.follow(async () => {
     const x = await rest.send(rest.buildRequest(a, { path: `/v1/Accounts/{sid}/Calls/${encodeURIComponent(callSid)}.json` }));
+    if (!x.ok) throw new Error(`HTTP ${x.status}${x.message ? `: ${x.message}` : x.hint ? `: ${x.hint}` : ''}`);
     return { status: x.data && x.data.Call && x.data.Call.Status, data: x.data };
   }, { timeoutSec: Number(flags['wait-timeout'] || 300) });
   const c = (r.data && r.data.Call) || {};

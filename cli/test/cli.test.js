@@ -277,3 +277,90 @@ test('logout removes a VoiceBot-only credentials file (no key:token pair)', () =
   assert.strictEqual(JSON.parse(r.stdout).ok, true);
   assert.strictEqual(fs.existsSync(file), false, 'credentials file is removed');
 });
+
+test('upgrade from 0.1.x: init replaces agent entries that carry the token (no --force) and the backup holds no token; logout with EXOTEL_* env set still scrubs backups', () => {
+  const { spawnSync } = require('child_process');
+  const home = tmp();
+  const base = { ...process.env };
+  for (const k of Object.keys(base)) if (/^path$/i.test(k)) delete base[k];
+  const env = { ...base, HOME: home, USERPROFILE: home, APPDATA: path.join(home, 'AppData', 'Roaming'), PATH: path.dirname(process.execPath), EXOTEL_CONFIG_DIR: path.join(home, '.config', 'exotel'), NODE_NO_WARNINGS: '1' };
+  for (const k of Object.keys(env)) if (/^EXOTEL_/.test(k) && k !== 'EXOTEL_CONFIG_DIR') delete env[k];
+  delete env.CODEX_HOME;
+  const bin = path.join(__dirname, '..', 'bin', 'exotel.js');
+  const run = (args, extra = {}) => spawnSync(process.execPath, [bin, ...args, '--json'], { env: { ...env, ...extra }, cwd: home, input: '', encoding: 'utf8' });
+  const b64 = Buffer.from('KEYabcdef012345:TESTTOKEN0123456789abcdef').toString('base64');
+  const authJson = JSON.stringify({ token: b64, account_sid: 'acme1', api_domain: 'https://api.in.exotel.com' });
+  // What 0.1.x wrote: the whole credentials JSON as an Authorization header.
+  fs.mkdirSync(path.join(home, '.cursor'), { recursive: true });
+  fs.writeFileSync(path.join(home, '.cursor', 'mcp.json'), JSON.stringify({ mcpServers: { exotel: { url: 'https://mcp.exotel.com/mcp', headers: { Authorization: authJson } }, other: { url: 'https://o' } } }, null, 2));
+  fs.mkdirSync(path.join(home, '.codex'), { recursive: true });
+  fs.writeFileSync(path.join(home, '.codex', 'config.toml'), `[mcp_servers.exotel]\nurl = 'https://mcp.exotel.com/mcp'\nhttp_headers = { "Authorization" = ${JSON.stringify(authJson)} }\n\n[mcp_servers.other]\nurl = "https://o"\n`);
+  const walk = (d) => fs.readdirSync(d, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(path.join(d, e.name)) : [path.join(d, e.name)]));
+  const leaks = () => walk(home).filter((f) => !f.endsWith(path.join('exotel', 'credentials.json'))).filter((f) => fs.readFileSync(f, 'utf8').includes(b64));
+  const r = run(['mcp', 'install', '--client', 'cursor,codex'], { EXOTEL_AUTH_JSON: authJson });
+  assert.strictEqual(r.status, 0, r.stdout + r.stderr);
+  const cursor = JSON.parse(fs.readFileSync(path.join(home, '.cursor', 'mcp.json'), 'utf8'));
+  assert.deepStrictEqual(cursor.mcpServers.exotel.args.slice(-2), ['mcp', 'proxy'], 'old entry replaced without --force');
+  assert.ok(cursor.mcpServers.other, 'other servers kept');
+  assert.match(fs.readFileSync(path.join(home, '.codex', 'config.toml'), 'utf8'), /'mcp', 'proxy'/);
+  assert.deepStrictEqual(leaks(), [], 'neither the configs nor their backups keep the old token');
+  // A backup made by an older run still holds it; logout must scrub it even though EXOTEL_* env vars are the login.
+  const old = path.join(home, '.cursor', 'mcp.json.bak-2026-11-03T10-00-00-000Z');
+  fs.writeFileSync(old, JSON.stringify({ mcpServers: { exotel: { headers: { Authorization: authJson } } } }));
+  assert.strictEqual(run(['logout'], { EXOTEL_AUTH_JSON: authJson }).status, 0);
+  assert.deepStrictEqual(leaks(), [], 'logout scrubs backups using the env credentials too');
+});
+
+test('trunk_sid is read from the v2 envelope', () => {
+  const { trunkSidOf } = require('../lib/commands/trunk');
+  // Shape from the Exotel SIP trunking docs (create trunk response).
+  const documented = { request_id: 'r1', method: 'POST', http_code: 200, response: { code: 200, error_data: null, status: 'success', data: { trunk_name: 'ai_trunk', trunk_sid: 'trmum1abc', status: 'active' } } };
+  assert.strictEqual(trunkSidOf(documented), 'trmum1abc');
+  assert.strictEqual(trunkSidOf({ response: [documented.response] }), 'trmum1abc');
+  assert.strictEqual(trunkSidOf({ trunk_sid: 'trmum1abc' }), 'trmum1abc');
+  assert.strictEqual(trunkSidOf({ response: { data: {} } }), null);
+});
+
+test('call status lookups: a failure says why and is not the call result', async () => {
+  const progress = require('../lib/progress');
+  const e = new TypeError('fetch failed');
+  e.cause = { code: 'ECONNREFUSED' };
+  assert.strictEqual(progress.errorText(e), 'fetch failed (ECONNREFUSED)');
+  assert.match(require('../lib/rest').withCause(new TypeError('fetch failed', { cause: { code: 'ENOTFOUND' } })).message, /ENOTFOUND/);
+  let n = 0;
+  process.env.EXOTEL_QUIET = '1';
+  try {
+    const r = await progress.follow(async () => {
+      if (++n === 1) throw new Error('HTTP 403: Forbidden');
+      return { status: 'completed', data: {} };
+    }, { timeoutSec: 5, intervalMs: 1 });
+    assert.strictEqual(r.status, 'completed', 'one failed lookup does not end the wait');
+    const t = await progress.follow(async () => { throw new Error('HTTP 401: Unauthorized'); }, { timeoutSec: 0.05, intervalMs: 1 });
+    assert.strictEqual(t.status, 'timeout');
+    assert.strictEqual(t.lastError, 'HTTP 401: Unauthorized', 'the reason is kept for the result');
+  } finally {
+    delete process.env.EXOTEL_QUIET;
+  }
+});
+
+test('toolsets: an older exotel on PATH is not used (it would refuse --toolsets); mcp config honours --toolsets', () => {
+  const clients = require('../lib/clients');
+  const own = require('../package.json').version;
+  const pc = clients.proxyCommand('calls', 'linux', () => '0.1.6');
+  assert.strictEqual(pc.command, 'npx');
+  assert.ok(pc.args.includes(`exotel-cli@${own}`), JSON.stringify(pc));
+  const { spawnSync } = require('child_process');
+  const r = spawnSync(process.execPath, [path.join(__dirname, '..', 'bin', 'exotel.js'), 'mcp', 'config', '--toolsets', 'voicebot', '--json'], { encoding: 'utf8' });
+  assert.deepStrictEqual(JSON.parse(r.stdout).mcpServers.exotel.args.slice(-2), ['--toolsets', 'voicebot']);
+});
+
+test('--caller-id: a failed ExoPhone lookup warns and calls anyway (it only refuses a number known not to be yours)', async () => {
+  const keep = { j: process.env.EXOTEL_AUTH_JSON, h: process.env.EXOTEL_ALLOW_CUSTOM_HOST };
+  process.env.EXOTEL_AUTH_JSON = JSON.stringify({ token: Buffer.from('k:t').toString('base64'), account_sid: 'acme1', api_domain: 'https://127.0.0.1:1' });
+  process.env.EXOTEL_ALLOW_CUSTOM_HOST = '1';
+  try {
+    assert.strictEqual(await require('../lib/guided').callerId({ 'caller-id': '+918000000000' }), '+918000000000');
+  } finally {
+    for (const [k, v] of [['EXOTEL_AUTH_JSON', keep.j], ['EXOTEL_ALLOW_CUSTOM_HOST', keep.h]]) if (v === undefined) delete process.env[k]; else process.env[k] = v;
+  }
+});
