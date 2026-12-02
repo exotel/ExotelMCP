@@ -120,7 +120,7 @@ async function trunkSetup(flags) {
     steps.push({ step: sub, ok: res.ok, ...(res.dryRun ? { dryRun: true, request: rest.preview(rest.buildRequest(a, spec.request)) } : { status: res.status, data }), ...(res.hint ? { hint: res.hint } : {}) });
     if (!res.ok) break;
     if (sub === 'create' && !res.dryRun) {
-      trunkSid = data && (data.trunk_sid || (data.data && data.data.trunk_sid));
+      trunkSid = trunkSidOf(data);
       if (!trunkSid) {
         steps.push({ step: 'create', ok: false, error: 'Trunk created but no trunk_sid in the response; continue manually with --trunk' });
         break;
@@ -136,6 +136,14 @@ async function trunkSetup(flags) {
   if (!ok) process.exitCode = EXIT.ERROR;
 }
 
+/** trunk_sid from the create response: v2 wraps it as {response: {data: {trunk_sid}}} (sometimes response is an array). */
+function trunkSidOf(body) {
+  if (!body || typeof body !== 'object') return null;
+  const r = Array.isArray(body.response) ? body.response[0] : body.response;
+  for (const x of [r && r.data, r, body.data, body]) if (x && typeof x === 'object' && typeof x.trunk_sid === 'string' && x.trunk_sid) return x.trunk_sid;
+  return null;
+}
+
 async function trunk(sub, rest_, flags) {
   if (sub === 'setup') return trunkSetup(flags);
   if (sub === 'credentials') return trunkCredentials(rest_[0], flags);
@@ -144,4 +152,4 @@ async function trunk(sub, rest_, flags) {
   return run(flags, spec);
 }
 
-module.exports = { trunk, trunkReq, TRUNK_USAGE };
+module.exports = { trunk, trunkReq, trunkSidOf, TRUNK_USAGE };

@@ -41,12 +41,12 @@ class McpClient {
     };
     if (this.sessionId) headers['Mcp-Session-Id'] = this.sessionId;
     require('./rest').assertExotelHost(this.url);
-    const res = await fetch(this.url, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify(message),
-      signal: AbortSignal.timeout(this.timeoutMs),
-    });
+    let res;
+    try {
+      res = await fetch(this.url, { method: 'POST', headers, body: JSON.stringify(message), signal: AbortSignal.timeout(this.timeoutMs) });
+    } catch (e) {
+      throw require('./rest').withCause(e);
+    }
     const sid = res.headers.get('mcp-session-id');
     if (sid) this.sessionId = sid;
     const text = await res.text();
