@@ -65,7 +65,7 @@ fully self-serve inbound bot use a flow instead (`exotel voicebot attach --numbe
 | Play audio | `exotel leg play --leg-sid <sid> --url https://…/a.wav\|sound:<file> [--loop 1]` | `<StartPlay>…</StartPlay>` |
 | Stop audio | `exotel leg stop-play --leg-sid <sid>` | `<StopPlay/>` |
 | Collect DTMF | `exotel leg gather --leg-sid <sid> --digits 4 --timeout 10 --finish-on "#" [--prompt "…"]` | `<Gather …><Say/></Gather>` → `gather_success` with digits |
-| Record | `exotel leg record --leg-sid <sid> [--format mp3 --channel stereo --storage s3\|https --storage-url … --storage-key … --storage-token …]` | `<StartRecording …/>` → `recording_available` with URL |
+| Record | `exotel leg record --leg-sid <sid> [--format mp3 --channel stereo --storage s3\|https --storage-url …]`; storage key/token from `EXOTEL_STORAGE_KEY` / `EXOTEL_STORAGE_TOKEN` (kept out of shell history; hidden in `--dry-run`) | `<StartRecording …/>` → `recording_available` with URL |
 | Voicemail | `exotel leg voicemail --leg-sid <sid> --prompt "…" --silence 5 --timeout 30 --finish-on "#"` | `<StartRecording silenceInSec…><Say/></StartRecording>` |
 | Stop recording | `exotel leg stop-record --leg-sid <sid>` | `<StopRecording/>` |
 | Bot stream | `exotel leg stream --leg-sid <sid> --url wss://… [--direction unidirectional --source-direction in]` | `<StartStream streamType streamUrl/>` (escape `&` as `&amp;`; up to 25 query params / 800 chars) |

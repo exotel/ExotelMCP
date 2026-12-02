@@ -68,7 +68,7 @@ jobs:
             cli/dist/exotel-*.zip.sha256
 
   release:
-    needs: [binaries, npm]
+    needs: binaries
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -102,8 +102,12 @@ jobs:
           git add Formula/exotel.rb && git commit -m "exotel ${GITHUB_REF_NAME#cli-v}" && git push
 
   npm:
-    needs: binaries
+    # After the GitHub release, so npm never has a version without its release and binaries.
+    needs: release
     runs-on: ubuntu-24.04
+    # Protected environment: add required reviewers in Settings -> Environments -> npm, and name the same
+    # environment in the npm Trusted Publisher settings, so a pushed tag alone cannot publish.
+    environment: npm
     permissions:
       contents: read
       id-token: write   # Trusted Publishing: GitHub proves to npm which repo and workflow is publishing

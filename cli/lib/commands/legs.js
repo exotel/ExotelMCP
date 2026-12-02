@@ -141,6 +141,7 @@ function leg(sub, flags) {
     return out({ ok: true, number, events: url, viaSupport: true, steps }, steps.join('\n'));
   }
   if (LEG_VERBS[sub]) {
+    secretFlags(flags);
     const xml = LEG_VERBS[sub](flags);
     return sendExoml(flags, { target: 'legs', id: rest.seg(flags.leg, 'leg-sid'), xml, label: `leg ${flags.leg}` });
   }
@@ -148,6 +149,15 @@ function leg(sub, flags) {
     return sendExoml(flags, { target: 'legs', id: rest.seg(flags.leg, 'leg-sid'), xml: readXml(flags), label: `leg ${flags.leg}` });
   }
   throw new CliError(LEG_USAGE, EXIT.USAGE);
+}
+
+/** Secrets for play/record: prefer env vars (flags end up in shell history and `ps`). */
+const SECRET_FLAGS = { password: 'EXOTEL_PLAY_PASSWORD', 'storage-key': 'EXOTEL_STORAGE_KEY', 'storage-token': 'EXOTEL_STORAGE_TOKEN' };
+function secretFlags(flags) {
+  for (const [flag, env] of Object.entries(SECRET_FLAGS)) {
+    if (flags[flag] !== undefined && flags[flag] !== true) info(`Note: --${flag} is visible in shell history and process lists; prefer ${env}.`);
+    else if (process.env[env]) flags[flag] = process.env[env];
+  }
 }
 
 function bridge(sub, flags) {
@@ -191,6 +201,7 @@ function bridge(sub, flags) {
     return sendExoml(flags, { target: 'bridges', id: rest.seg(flags.bridge, 'bridge-sid'), xml: readXml(flags), label: `bridge ${flags.bridge}` });
   }
   if (['say', 'play', 'stop-say', 'stop-play', 'record', 'stop-record'].includes(sub)) {
+    secretFlags(flags);
     return sendExoml(flags, { target: 'bridges', id: rest.seg(flags.bridge, 'bridge-sid'), xml: LEG_VERBS[sub](flags), label: `bridge ${flags.bridge}` });
   }
   throw new CliError(LEG_USAGE, EXIT.USAGE);
