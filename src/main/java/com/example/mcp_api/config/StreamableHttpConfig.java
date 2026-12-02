@@ -28,6 +28,8 @@ import java.util.ArrayList;
 @Configuration
 public class StreamableHttpConfig {
 
+    private static final org.slf4j.Logger toolsetLog = org.slf4j.LoggerFactory.getLogger(StreamableHttpConfig.class);
+
 
     
     @Autowired
@@ -268,7 +270,7 @@ public class StreamableHttpConfig {
     static java.util.Set<String> parseToolsets(String raw) {
         java.util.Set<String> out = new java.util.TreeSet<>();
         if (raw == null) return out;
-        for (String t : raw.toLowerCase().split("[,\\s]+")) if (TOOLSETS.containsKey(t.trim())) out.add(t.trim());
+        for (String t : raw.toLowerCase(java.util.Locale.ROOT).split("[,\\s]+")) if (TOOLSETS.containsKey(t.trim())) out.add(t.trim());
         return out;
     }
 
@@ -284,9 +286,10 @@ public class StreamableHttpConfig {
                 org.springframework.web.context.request.RequestContextHolder.currentRequestAttributes();
             var req = attrs.getRequest();
             String raw = req.getParameter("toolsets");
-            if (raw == null) raw = req.getHeader("X-Exotel-Toolsets");
+            if (raw == null || raw.isBlank()) raw = req.getHeader("X-Exotel-Toolsets"); // an empty ?toolsets= does not hide the header
             return parseToolsets(raw);
         } catch (Exception e) {
+            toolsetLog.info("Toolsets not read from the request ({}); listing every tool", e.toString());
             return java.util.Set.of();
         }
     }
