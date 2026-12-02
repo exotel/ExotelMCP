@@ -55,6 +55,11 @@ public class ExotelService {
         PoolingHttpClientConnectionManager connectionManager = new PoolingHttpClientConnectionManager();
         connectionManager.setMaxTotal(50); // Maximum total connections
         connectionManager.setDefaultMaxPerRoute(20); // Maximum connections per route
+        // Connect timeout: without it an unreachable host holds the tool call until the OS gives up.
+        connectionManager.setDefaultConnectionConfig(org.apache.hc.client5.http.config.ConnectionConfig.custom()
+            .setConnectTimeout(Timeout.ofSeconds(10))
+            .setSocketTimeout(Timeout.ofSeconds(30))
+            .build());
         
         // Configure request timeouts
         RequestConfig requestConfig = RequestConfig.custom()
@@ -64,6 +69,7 @@ public class ExotelService {
         
         return HttpClients.custom()
             .disableRedirectHandling().addResponseInterceptorFirst(UpstreamRedirectGuard.apacheInterceptor())
+            .disableAutomaticRetries() // the client's own retry resent POSTs on 503 (double call); executeWithRetry decides
             .setConnectionManager(connectionManager)
             .setDefaultRequestConfig(requestConfig)
             .setKeepAliveStrategy((response, context) -> Timeout.ofSeconds(30)) // Keep-alive for 30 seconds
@@ -264,7 +270,7 @@ public class ExotelService {
     }
     
     @Tool(name = "exotel_voice_connect_to_call_flow", 
-          description = "Initiate a voice call to connect a number to a predefined call flow using the provided app ID. Requires app ID and from number. Authentication is handled automatically from the session.")
+          description = "Call a number and connect it to an App Bazaar call flow (app ID from App Bazaar > My Apps). Use this to put a voice bot on a call through a flow: the flow holds a Voicebot applet with the bot's wss URL, plus any other applets (greeting, Gather, Passthru, Connect). For a direct bot connection without a flow use exotel_connect_voice_ai. BILLED and rings a real phone: confirm with the user first. Requires appId and fromNumber (the number to call). Authentication is handled automatically from the session.")
     public String connectNumberToCallFlow(String appId, String fromNumber) {
         logger.info("Connecting call flow: {}", appId);
         try {
@@ -287,6 +293,94 @@ public class ExotelService {
         }
     }
     
+    private static final java.util.regex.Pattern STREAM_URL_PATTERN =
+        java.util.regex.Pattern.compile("^wss://[^\\s\"'<>]+$");
+    private static final java.util.regex.Pattern SAMPLE_RATE_PARAM =
+        java.util.regex.Pattern.compile("[?&]sample-rate=([^&]*)");
+
+    @Tool(name = "exotel_connect_voice_ai",
+          description = "Connect Voice AI: the standard way to put a voice bot on a phone call. Dials toNumber and streams the "
+              + "call audio bidirectionally (16-bit PCM over WebSocket) to the user's own bot at streamUrl "
+              + "(OpenAI Realtime, ElevenLabs, Gemini Live, Sarvam, Pipecat, etc.; reference bridges: github.com/exotel/Agent-Stream). "
+              + "BILLED and rings a real phone: confirm number, caller ID and URL with the user first. "
+              + "Required: toNumber (E.164), streamUrl (public wss:// URL under 600 chars; add ?sample-rate=8000|16000|24000). "
+              + "Optional (pass empty string to skip): callerId (ExoPhone; defaults to caller_id from credentials), "
+              + "record ('true'/'false'), recordingChannels ('single'/'dual'), timeLimit (seconds, max 14400), customField, "
+              + "statusCallback (https URL of your own server for status events; status is also read live from Exotel), "
+              + "statusCallbackEvents (comma list of answered,terminal,ringing; default terminal), streamName. "
+              + "To use an App Bazaar flow with a Voicebot applet instead, call exotel_voice_connect_to_call_flow. "
+              + "Returns the Exotel Call object; check it with exotel_voice_get_single_call_details. The call ends when the bot closes the socket.")
+    public String connectVoiceAi(String toNumber, String streamUrl, String callerId, String record, String recordingChannels,
+                                 String timeLimit, String customField, String statusCallback, String statusCallbackEvents,
+                                 String streamName) {
+        logger.info("Connect Voice AI call requested");
+        try {
+            if (toNumber == null || toNumber.isBlank()) return "{\"message\":\"toNumber is required\"}";
+            if (streamUrl == null || streamUrl.isBlank()) return "{\"message\":\"streamUrl is required\"}";
+            String url = streamUrl.trim();
+            if (url.length() >= 600) return "{\"message\":\"streamUrl must be under 600 characters\"}";
+            if (!STREAM_URL_PATTERN.matcher(url).matches())
+                return "{\"message\":\"streamUrl must start with wss:// (call audio is never sent unencrypted) and contain no spaces or quotes\"}";
+            java.util.regex.Matcher rate = SAMPLE_RATE_PARAM.matcher(url);
+            if (rate.find() && !Set.of("8000", "16000", "24000").contains(rate.group(1)))
+                return "{\"message\":\"sample-rate must be 8000, 16000 or 24000\"}";
+            if (notBlank(recordingChannels) && !Set.of("single", "dual").contains(recordingChannels.trim()))
+                return "{\"message\":\"recordingChannels must be single or dual\"}";
+            if (notBlank(timeLimit)) {
+                int tl;
+                try { tl = Integer.parseInt(timeLimit.trim()); } catch (NumberFormatException e) { tl = -1; }
+                if (tl < 1 || tl > 14400) return "{\"message\":\"timeLimit must be 1-14400 seconds\"}";
+            }
+            List<String> events = new ArrayList<>();
+            if (notBlank(statusCallbackEvents)) {
+                for (String ev : statusCallbackEvents.split(",")) {
+                    String e = ev.trim();
+                    if (!Set.of("answered", "terminal", "ringing").contains(e))
+                        return "{\"message\":\"statusCallbackEvents must be a comma list of answered, terminal, ringing\"}";
+                    events.add(e);
+                }
+            }
+            if (notBlank(statusCallback) && !statusCallback.trim().startsWith("https://"))
+                return "{\"message\":\"statusCallback must be an https URL\"}";
+
+            AuthData authData = parseAuthHeader(getCurrentAuthHeader());
+            String effectiveCallerId = notBlank(callerId) ? callerId.trim() : authData.callerId();
+            // parseAuthHeader fills a missing caller_id with "default_caller"; treat that as not set.
+            if (!notBlank(effectiveCallerId) || "default_caller".equals(effectiveCallerId))
+                return "{\"message\":\"callerId is required (pass it, or set caller_id in the Authorization header)\"}";
+
+            boolean useOwnCallback = notBlank(statusCallback);
+            Map<String, Object> data = new LinkedHashMap<>();
+            data.put("From", toNumber.trim());
+            data.put("CallerId", effectiveCallerId);
+            data.put("StreamType", "bidirectional");
+            data.put("StreamUrl", url);
+            data.put("Record", "true".equalsIgnoreCase(record) ? "true" : "false");
+            if (notBlank(recordingChannels)) data.put("RecordingChannels", recordingChannels.trim());
+            if (notBlank(timeLimit)) data.put("TimeLimit", timeLimit.trim());
+            if (notBlank(customField)) data.put("CustomField", customField.trim());
+            if (notBlank(streamName)) data.put("StreamName", streamName.trim());
+            if (useOwnCallback) {
+                data.put("StatusCallback", statusCallback.trim());
+                data.put("StatusCallbackEvents[]", events.isEmpty() ? List.of("terminal") : events);
+                data.put("StatusCallbackContentType", "application/json");
+            }
+            String voiceUrl = authData.apiDomain() + "/v1/Accounts/" + authData.accountSid() + "/Calls/connect.json";
+            String response = makeHttpRequest(voiceUrl, data, authData);
+            String callSid = "";
+            try { callSid = objectMapper.readTree(response).path("Call").path("Sid").asText(""); } catch (Exception ignored) { }
+            logger.info("Connect Voice AI call placed: account={}, callSid={}", authData.accountSid(), callSid.isEmpty() ? "-" : callSid);
+            return response;
+        } catch (Exception e) {
+            logger.error("Error placing Connect Voice AI call", e);
+            return "{\"message\":\"" + String.valueOf(e.getMessage()).replace("\"", "'") + "\"}";
+        }
+    }
+
+    private static boolean notBlank(String v) {
+        return v != null && !v.isBlank();
+    }
+
     // HTTP endpoint method (uses session-based auth) - calls the Tool method
     public Map<String, Object> getSmsCallbacksEndpoint(String toNumber) {
         return getSmsCallbacks(toNumber);
@@ -553,12 +647,13 @@ public class ExotelService {
     
     // Enhanced HTTP POST with retry mechanism and circuit breaker
     String makeHttpRequest(String url, Map<String, ?> data, AuthData authData) throws Exception {
-        return executeWithRetry(() -> performHttpRequest(url, data, authData, "POST"), 3);
+        // POSTs place calls and send messages: resend only when the request never reached Exotel (see isRetryable).
+        return executeWithRetry(() -> performHttpRequest(url, data, authData, "POST"), 3, "POST");
     }
     
     // Enhanced HTTP GET with retry mechanism
     String makeGetRequest(String url, AuthData authData) throws Exception {
-        return executeWithRetry(() -> performHttpRequest(url, null, authData, "GET"), 3);
+        return executeWithRetry(() -> performHttpRequest(url, null, authData, "GET"), 3, "GET");
     }
     
     // Backward compatibility methods (deprecated)
@@ -575,7 +670,7 @@ public class ExotelService {
     }
     
     // Generic retry mechanism with exponential backoff
-    private String executeWithRetry(HttpOperation operation, int maxAttempts) throws Exception {
+    private String executeWithRetry(HttpOperation operation, int maxAttempts, String method) throws Exception {
         Exception lastException = null;
         
         for (int attempt = 1; attempt <= maxAttempts; attempt++) {
@@ -594,7 +689,7 @@ public class ExotelService {
                 }
                 
                 // Check if error is retryable
-                if (!isRetryableError(e)) {
+                if (!isRetryable(e, method)) {
                     logger.warn("Non-retryable error encountered: {}", e.getMessage());
                     throw e;
                 }
@@ -619,13 +714,33 @@ public class ExotelService {
         throw new RuntimeException("Request failed after " + maxAttempts + " attempts", lastException);
     }
     
-    // Check if error is retryable (network errors, timeouts, 5xx responses)
-    private boolean isRetryableError(Exception e) {
-        String message = e.getMessage().toLowerCase();
-        return message.contains("timeout") || 
-               message.contains("connection") || 
-               message.contains("socket") ||
-               message.contains("5") && message.contains("server error");
+    /**
+     * GET: retry network errors, timeouts and 5xx. POST (creates calls, sends SMS): retry only when the request
+     * certainly never reached Exotel (connection refused, connect timeout, no pooled connection); a reset, read
+     * timeout or 5xx after sending could otherwise place the call or send the message twice.
+     */
+    static boolean isRetryable(Exception e, String method) {
+        if ("POST".equals(method)) {
+            for (Throwable t = e; t != null; t = t.getCause()) {
+                if (t instanceof java.net.ConnectException
+                        || t instanceof org.apache.hc.client5.http.ConnectTimeoutException
+                        || t instanceof org.apache.hc.core5.http.ConnectionRequestTimeoutException) return true;
+            }
+            return false;
+        }
+        String message = String.valueOf(e.getMessage()).toLowerCase(Locale.ROOT); // getMessage() may be null
+        return message.contains("timeout") || message.contains("timed out")
+               || message.contains("connection")
+               || message.contains("socket")
+               || message.startsWith("server error");
+    }
+
+    /** Exotel's error body for a 4xx, short and with long digit runs (phone numbers) masked, for the tool result. */
+    static String errorDetail(String body) {
+        if (body == null || body.isBlank()) return "";
+        String b = body.replaceAll("\\s+", " ").trim();
+        b = b.replaceAll("(?<!\\d)\\d{3,}(\\d{4})(?!\\d)", "****$1"); // 7+ digits: keep the last 4
+        return b.length() > 300 ? b.substring(0, 300) + "…" : b;
     }
     
     // Functional interface for HTTP operations
@@ -699,7 +814,14 @@ public class ExotelService {
                 if (statusCode >= 500) {
                     throw new RuntimeException("Server error: " + errorMessage);
                 } else {
-                    throw new IllegalArgumentException("Client error: " + errorMessage);
+                    // Keep Exotel's reason (e.g. invalid caller ID): without it the user only sees "HTTP 400".
+                    String body = "";
+                    try {
+                        HttpEntity err = response.getEntity();
+                        if (err != null) body = new String(err.getContent().readNBytes(4096), StandardCharsets.UTF_8);
+                    } catch (Exception ignored) { }
+                    String detail = errorDetail(body);
+                    throw new IllegalArgumentException("Client error: " + errorMessage + (detail.isEmpty() ? "" : ": " + detail));
                 }
             }
             
@@ -836,15 +958,26 @@ public class ExotelService {
         return queryFormat;
     }
     
-    // Helper method to build form data; every key and value is URL-encoded so a value cannot add parameters (VO-6235)
+    // Helper method to build form data
+    /**
+     * application/x-www-form-urlencoded body. Every key and value is percent-encoded, so a value cannot add
+     * parameters (VO-6235), a '+' in "+91…" is not read as a space, and '&' cannot split a field. Collection
+     * values become repeated keys (e.g. StatusCallbackEvents[]=answered&StatusCallbackEvents[]=terminal).
+     * Null values are skipped.
+     */
     static String buildFormData(Map<String, ?> data) {
         StringBuilder sb = new StringBuilder();
         for (Map.Entry<String, ?> entry : data.entrySet()) {
-            if (sb.length() > 0) {
-                sb.append("&");
+            Object value = entry.getValue();
+            if (value == null) continue;
+            Iterable<?> values = value instanceof Iterable<?> it ? it : List.of(value);
+            for (Object v : values) {
+                if (v == null) continue;
+                if (sb.length() > 0) sb.append('&');
+                sb.append(java.net.URLEncoder.encode(entry.getKey(), StandardCharsets.UTF_8))
+                  .append('=')
+                  .append(java.net.URLEncoder.encode(String.valueOf(v), StandardCharsets.UTF_8));
             }
-            sb.append(URLEncoder.encode(entry.getKey(), StandardCharsets.UTF_8)).append("=")
-              .append(URLEncoder.encode(String.valueOf(entry.getValue()), StandardCharsets.UTF_8));
         }
         return sb.toString();
     }
