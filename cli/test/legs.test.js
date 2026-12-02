@@ -99,7 +99,7 @@ test('legs polling: a lost connection after the dial keeps the leg SID', async (
 });
 
 // StartStream replies in turn; every event read returns `history` (a function of whether StartStream has been accepted).
-const followActs = (actReplies, history, waitTimeout = 5) => {
+const followActs = (actReplies, history, waitTimeout = 5, opts = {}) => {
   const acts = [];
   let accepted = false;
   const act = async (leg, xml) => {
@@ -110,7 +110,7 @@ const followActs = (actReplies, history, waitTimeout = 5) => {
     return { data: { response: { data: {} } }, ...r };
   };
   const send = async () => history(accepted);
-  return quietly(() => followByPolling(fakeAuth, 'LEG1', { act, streamXml: '<Flow/>', flags: { 'wait-timeout': waitTimeout, json: true }, send, sleep: async () => {}, pollMs: 1 }))
+  return quietly(() => followByPolling(fakeAuth, 'LEG1', { act, streamXml: '<Flow/>', flags: { 'wait-timeout': waitTimeout, json: true }, send, sleep: async () => {}, pollMs: 1, ...opts }))
     .then((r) => ({ r, acts }));
 };
 
@@ -132,12 +132,28 @@ test('legs follow: a refused StartStream is fine when the endpoint already start
 
 test('legs follow: answered but the bot cannot start: the call is hung up (no dead air)', async () => {
   const { r, acts } = await followActs([{ ok: false, status: 400, code: 3001, message: 'bad stream url', data: { response: { error_data: { code: 3001, message: 'bad stream url' } } } }] /* as rest.send returns it */,
-    () => events('leg_answered'), 0.3);
+    () => events('leg_answered'), 0.3, { graceMs: 50 });
   assert.strictEqual(r.ok, false);
   assert.match(r.error, /StartStream failed: HTTP 400/);
   assert.deepStrictEqual(acts, ['StartStream', 'Hangup']);
   assert.strictEqual(r.hungUp, true);
   assert.strictEqual(r.timeline.find((t) => t.action === 'StartStream').code, 3001, "Exotel's error code is kept");
+});
+
+test('legs follow: a short --wait-timeout does not hang up a bot that is still connecting', async () => {
+  let acceptedAt = 0;
+  // stream_started shows up 150 ms after StartStream is accepted, well after the 50 ms --wait-timeout.
+  const { r, acts } = await followActs([{ ok: true, status: 202 }],
+    (ok) => { if (ok && !acceptedAt) acceptedAt = Date.now(); return ok && Date.now() - acceptedAt > 150 ? events('leg_answered', 'stream_started') : events('leg_answered'); },
+    0.05);
+  assert.strictEqual(r.botConnected, true, JSON.stringify(r));
+  assert.deepStrictEqual(acts, ['StartStream'], 'no hangup on a working call');
+});
+
+test('legs follow: StartStream accepted but no stream_started within the stream window: hung up', async () => {
+  const { r, acts } = await followActs([{ ok: true, status: 202 }], () => events('leg_answered'), 5, { windowMs: 100 });
+  assert.deepStrictEqual(acts, ['StartStream', 'Hangup']);
+  assert.strictEqual(r.hungUp, true);
 });
 
 test('legs follow: a lost connection after the answer does not hang up (the bot may be on the call)', async () => {

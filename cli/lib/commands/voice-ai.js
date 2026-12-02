@@ -123,7 +123,7 @@ async function voiceAiViaLegs(flags) {
     { when: 'on leg_answered', request: { method: 'POST', url: `…${P}/<leg_sid>/actions`, body: { exoml: streamXml } } },
   ];
   if (flags['dry-run']) return out({ dryRun: true, kind: 'spend', listen: port, steps: plan });
-  await confirm('spend', `Call ${to} from ${exophone} (Legs API) and stream it to ${url}`, flags);
+  await confirm('spend', `Call ${to} from ${exophone} (Legs API) and stream it to ${url.replace(/\?.*$/, '?…')}`, flags);
 
   const data = envelope;
   // Approved by the confirmation above: the call and the actions the CLI sends on its events.
@@ -188,11 +188,13 @@ const POLL_MS = 1000;
 const MAX_BACKOFF_MS = 8000;
 
 /** Outbound, CLI-driven: watch the leg's event history and act on leg_answered (the history lags the pushed event). */
-async function followByPolling(a, legSid, { act, streamXml, flags, send = (req) => rest.send(req), sleep = (ms) => new Promise((res) => setTimeout(res, ms)), pollMs = POLL_MS }) {
+async function followByPolling(a, legSid, { act, streamXml, flags, send = (req) => rest.send(req), sleep = (ms) => new Promise((res) => setTimeout(res, ms)), pollMs = POLL_MS, windowMs = 12000, graceMs = 5000 }) {
   const P = `/v2/accounts/{sid}/legs/${legSid}/external_events`;
   const seen = new Map();
   const timeline = [];
-  const deadline = Date.now() + Number(flags['wait-timeout'] || 75) * 1000;
+  // --wait-timeout bounds the wait for the answer; once StartStream is sent the stream window always runs to its end,
+  // so a short --wait-timeout never hangs up a bot that is still connecting.
+  let deadline = Date.now() + Number(flags['wait-timeout'] || 75) * 1000;
   let streamBy = Infinity;
   let sent = false;
   let startStreamAt = null;
@@ -238,13 +240,14 @@ async function followByPolling(a, legSid, { act, streamXml, flags, send = (req) 
       if (s.ok) {
         const created = s.data && s.data.response && s.data.response.data && s.data.response.data.created_at;
         startStreamAt = created ? Date.parse(String(created).replace(/^(\S+) (\S+) \+0000 UTC$/, '$1T$2Z')) : null;
-        streamBy = Date.now() + 12000;
+        streamBy = Date.now() + windowMs;
       } else {
         // Your endpoint may have started the stream already (scaffold with BOT_WSS set): Exotel then refuses a second
         // StartStream. Watch a few more seconds for stream_started before calling the call a failure.
         startStreamError = `StartStream failed: HTTP ${s.status} ${apiMessage(s)}`.trim();
-        streamBy = Date.now() + 5000;
+        streamBy = Date.now() + graceMs;
       }
+      deadline = Math.max(deadline, streamBy);
     }
     if (seen.has('stream_started') || [...seen.keys()].some((n) => ENDED.test(n))) break;
     await sleep(pollMs);
@@ -259,10 +262,12 @@ async function followByPolling(a, legSid, { act, streamXml, flags, send = (req) 
   let note = null;
   if (startStreamError && streamed) note = 'Your event endpoint had already started the bot, so Exotel refused the CLI\'s StartStream. Pass --no-follow next time.';
   else if (startStreamError && !error) error = startStreamError;
-  // Answered but the bot is known not to be on it (StartStream refused, or no stream_started in time): end the call
-  // rather than leave the caller in silence on a billed call. Not after an unknown state (lost contact).
+  // Answered but the bot is known not to be on it (StartStream refused, or its stream window passed without
+  // stream_started): end the call rather than leave the caller in silence on a billed call. Not after an unknown
+  // state (lost contact).
+  const windowPassed = Date.now() >= streamBy;
   let hungUp = false;
-  if (answered && !streamed && !ended && (startStreamError || !error)) {
+  if (answered && !streamed && !ended && (startStreamError || (windowPassed && !error))) {
     try {
       const h = await act(legSid, '<Flow><Hangup/></Flow>', 'bot-not-connected');
       hungUp = !!h.ok;
