@@ -176,8 +176,8 @@ async function handle(event) {
       await legAction(leg, '<Flow><Answer/></Flow>', 'answer');
       break;
     case 'leg_answered':
-      // Greet, then hand the call to your bot. Act only after leg_answered: actions sent while ringing are lost.
-      await legAction(leg, '<Flow><Say>Hello from your Exotel event endpoint.</Say></Flow>', 'greeting');
+      // Hand the call to your bot at once (no greeting: the bot speaks first). Act only after leg_answered: actions sent while ringing are lost.
+      // No BOT_WSS: only acknowledge. Whatever placed the call (exotel voice-ai call, exotel_legs_call_bot) starts the bot itself.
       if (BOT_WSS) await legAction(leg, \`<Flow><StartStream streamType="bidirectional" streamUrl="\${xmlAttr(BOT_WSS)}"/></Flow>\`, 'stream');
       break;
     case 'leg_terminated':
@@ -285,15 +285,17 @@ def handle(event):
     if name == "leg_incoming":  # inbound call on a DID attached to this endpoint: answer it
         leg_action(leg, "<Flow><Answer/></Flow>", "answer")
     elif name == "leg_answered":  # act only after answer; actions sent while ringing are lost
-        leg_action(leg, "<Flow><Say>Hello from your Exotel event endpoint.</Say></Flow>", "greeting")
-        if BOT_WSS:
+        if BOT_WSS:  # hand the call to your bot at once (no greeting: the bot speaks first)
             url = xml_escape(BOT_WSS, {'"': "&quot;", "'": "&apos;"})
             leg_action(leg, f'<Flow><StartStream streamType="bidirectional" streamUrl="{url}"/></Flow>', "stream")
+        # No BOT_WSS: only acknowledge. Whatever placed the call (exotel voice-ai call, exotel_legs_call_bot) starts the bot itself.
     elif name in ("leg_terminated", "leg_failed_to_create"):
         print("call ended", leg, data.get("terminal_status"))
 
 
 class Handler(BaseHTTPRequestHandler):
+    timeout = 10  # seconds per socket read: a client that stops sending cannot hold the server
+
     def reply(self, code):
         self.send_response(code); self.send_header("Content-Length", "0"); self.end_headers()
 

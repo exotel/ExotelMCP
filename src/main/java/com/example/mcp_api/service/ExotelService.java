@@ -361,7 +361,9 @@ public class ExotelService {
             }
             String voiceUrl = authData.apiDomain() + "/v1/Accounts/" + authData.accountSid() + "/Calls/connect.json";
             String response = makeHttpRequest(voiceUrl, data, authData);
-            logger.info("Connect Voice AI response received");
+            String callSid = "";
+            try { callSid = objectMapper.readTree(response).path("Call").path("Sid").asText(""); } catch (Exception ignored) { }
+            logger.info("Connect Voice AI call placed: account={}, callSid={}", authData.accountSid(), callSid.isEmpty() ? "-" : callSid);
             return response;
         } catch (Exception e) {
             logger.error("Error placing Connect Voice AI call", e);
