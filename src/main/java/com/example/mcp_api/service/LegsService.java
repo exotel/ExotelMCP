@@ -61,6 +61,8 @@ public class LegsService {
     static final long POLL_MS = 1000;
     /** Longest wait between polls while Exotel answers 429 or 5xx. */
     static final long MAX_BACKOFF_MS = 8000;
+    /** StartStream tries on 429/5xx; the caller is already listening, so keep it short. */
+    static final int START_STREAM_ATTEMPTS = 3;
 
     static final Set<String> ENDED = Set.of("leg_terminated", "leg_failed_to_create", "leg_failed", "leg_disconnected", "leg_completed");
 
@@ -92,8 +94,12 @@ public class LegsService {
             String url = resolveStream(botId, streamUrl);
             int ring = clamp(ringTimeoutSec, 10, 45, 30);
             body.put("ring_timeout", ring);
-            logger.info("Legs bot call: to={}, from={}, bot={}", mask(to), mask(exophone), botId != null ? botId : "custom");
-            return om.writeValueAsString(runBotCall(api(c), body, streamXml(url), (ring + 15) * 1000L, POLL_MS));
+            logger.info("Legs bot call: account={}, to={}, from={}, bot={}", c.accountSid(), mask(to), mask(exophone), botId != null ? botId : "custom");
+            ObjectNode out = runBotCall(api(c), body, streamXml(url), (ring + 15) * 1000L, POLL_MS);
+            logger.info("Legs bot call done: account={}, legSid={}, answered={}, botConnected={}, hungUp={}, error={}", c.accountSid(),
+                out.path("legSid").asText("-"), out.path("answered").asBoolean(), out.path("botConnected").asBoolean(),
+                out.path("hungUp").asBoolean(), out.path("error").asText("-"));
+            return om.writeValueAsString(out);
         } catch (IllegalArgumentException | IllegalStateException e) {
             return "Error: " + e.getMessage();
         } catch (Exception e) {
@@ -278,10 +284,12 @@ public class LegsService {
         if (!created.ok()) {
             out.put("ok", false);
             out.put("error", failure("Dial", created));
+            logger.warn("Legs bot call: dial failed, HTTP {} (request_id {})", created.status(), created.requestId());
             return out;
         }
         String leg = data(created).path("leg_sid").asText("");
         out.put("legSid", leg);
+        logger.info("Legs bot call placed: legSid={}", leg);
         ArrayNode timeline = out.putArray("timeline");
         Set<String> seen = new LinkedHashSet<>();
         Instant answeredAt = null;
@@ -291,6 +299,7 @@ public class LegsService {
         long streamDeadline = Long.MAX_VALUE;
         long wait = pollMs;
         boolean historySeen = false;
+        boolean startStreamFailed = false;
         try {
         while (System.currentTimeMillis() - start < budgetMs && System.currentTimeMillis() < streamDeadline) {
             Resp ev = api.call("GET", "/legs/" + leg + "/external_events", null);
@@ -320,11 +329,20 @@ public class LegsService {
             }
             if (seen.contains("leg_answered") && !sent) {
                 sent = true;
+                // The caller is already on the line: retry throttling and passing server errors like the polling does.
                 Resp s = api.call("POST", "/legs/" + leg + "/actions", actionBody(streamXml, "start-stream"));
+                long back = 250;
+                for (int attempt = 1; attempt < START_STREAM_ATTEMPTS && (s.status() == 429 || s.status() >= 500); attempt++) {
+                    timeline.addObject().put("action", "StartStream HTTP " + s.status() + ", retrying");
+                    if (pollMs > 0) Thread.sleep(back);
+                    back = Math.min(back * 2, MAX_BACKOFF_MS);
+                    s = api.call("POST", "/legs/" + leg + "/actions", actionBody(streamXml, "start-stream"));
+                }
                 timeline.addObject().put("action", "StartStream " + status(s));
                 startStreamAt = exotelTime(data(s).path("created_at").asText(""));
                 if (!s.ok()) {
                     out.put("error", failure("StartStream", s));
+                    startStreamFailed = true;
                     break;
                 }
                 streamDeadline = System.currentTimeMillis() + 12_000;
@@ -334,15 +352,30 @@ public class LegsService {
         }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
+            logger.warn("Legs bot call interrupted while following legSid={}", leg);
             out.put("error", "Stopped while following the call; it may still be live.");
         } catch (Exception e) {
             // The call was placed: keep legSid in the result so it can be inspected or hung up.
+            logger.warn("Legs bot call lost contact with the Legs API, legSid={}: {}", leg, e.toString());
             out.put("error", "Lost contact with the Legs API while following the call (" + e.getMessage() + "); it may still be live.");
         }
         boolean answered = seen.contains("leg_answered");
         boolean streaming = seen.contains("stream_started");
+        boolean ended = ENDED.stream().anyMatch(seen::contains);
         out.put("answered", answered);
         out.put("botConnected", streaming);
+        // Answered but the bot is known not to be on it (StartStream refused, or no stream_started in time): the caller
+        // would sit in silence on a billed call, so end it. Not after an unknown state (lost contact, interrupted).
+        if (answered && !streaming && !ended && (startStreamFailed || !out.has("error"))) {
+            boolean hungUp = false;
+            try {
+                hungUp = api.call("POST", "/legs/" + leg + "/actions", actionBody("<Flow><Hangup/></Flow>", "bot-not-connected")).ok();
+            } catch (Exception e) {
+                logger.warn("Legs bot call: hangup after the bot did not connect failed, legSid={}: {}", leg, e.toString());
+            }
+            out.put("hungUp", hungUp);
+            timeline.addObject().put("action", "Hangup " + (hungUp ? "sent" : "failed") + " (bot not connected)");
+        }
         if (answeredAt != null && startStreamAt != null) {
             long ms = Duration.between(answeredAt, startStreamAt).toMillis();
             out.put("answerToStartStreamMs", ms);
@@ -352,12 +385,15 @@ public class LegsService {
         }
         if (answeredAt != null && streamAt != null) out.put("answerToBotMs", Duration.between(answeredAt, streamAt).toMillis());
         out.put("ok", streaming);
-        if (out.has("error") && !streaming)
+        if (out.path("hungUp").asBoolean())
+            out.put("note", "Answered, but the bot did not connect, so the call was hung up (no dead air). Check the bot URL; see exotel_legs_get legSid=" + leg + ".");
+        else if (out.has("error") && !streaming)
             out.put("note", "Check the call with exotel_legs_get legSid=" + leg + "; end it with exotel_legs_action legSid=" + leg + " exoml=<Flow><Hangup/></Flow>.");
         else if (!answered && ENDED.stream().noneMatch(seen::contains))
             out.put("note", "Still not answered; the leg rings until its ring timeout. Follow it with exotel_legs_get legSid=" + leg + ".");
         else if (!answered) out.put("note", "The call ended without an answer.");
-        else if (!streaming && !out.has("error")) out.put("note", "Answered, but the bot did not connect. Check the bot URL; see exotel_legs_get legSid=" + leg + ".");
+        else if (!streaming && !out.has("error")) out.put("note", "Answered, but the bot did not connect. Check the bot URL; see exotel_legs_get legSid=" + leg
+            + "; end it with exotel_legs_action legSid=" + leg + " exoml=<Flow><Hangup/></Flow>.");
         else if (streaming) out.put("next", "The bot is on the call. Follow it with exotel_legs_get legSid=" + leg + "; end it with exotel_legs_action legSid=" + leg + " exoml=<Flow><Hangup/></Flow>.");
         return out;
     }
@@ -388,7 +424,7 @@ public class LegsService {
             String body = r.body() == null ? "" : r.body();
             String rid = "";
             try { rid = om.readTree(body).path("request_id").asText(""); } catch (Exception ignored) { }
-            if (r.statusCode() >= 400) logger.info("Legs API {} {} -> {} (request_id {})", method, path.replaceAll("/[A-Za-z0-9_-]{20,}", "/…"), r.statusCode(), rid);
+            if (r.statusCode() >= 400) logger.info("Legs API {} {} -> {} (request_id {})", method, path, r.statusCode(), rid);
             return new Resp(r.statusCode(), body, rid);
         };
     }
