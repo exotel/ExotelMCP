@@ -19,8 +19,8 @@ const VOICE_AI_USAGE = `Put a voice bot on a phone call. Three ways, all over WS
   3. Legs API + ExoML <StartStream> (no flow; needs an LP-enabled API key/token + LP number from Exotel support):
      exotel voice-ai connect --via legs --exophone <LP number> --to <E.164> --stream-url wss://… --events https://…
        --events https://<your public endpoint>   (required by the Legs API; it only has to answer 2xx;
-       starter: exotel events scaffold). The CLI follows the leg and sends <StartStream> on leg_answered;
-      --no-follow if your endpoint sends it itself. Exotel VoiceBot: --bot-id <id> instead of --stream-url.
+       starter: exotel events scaffold, without BOT_WSS it only acknowledges). The CLI follows the leg and sends
+       <StartStream> on leg_answered; --no-follow if your endpoint sends it itself (the scaffold with BOT_WSS set). Exotel VoiceBot: --bot-id <id> instead of --stream-url.
       --listen <port> to let the CLI answer at your endpoint (StartStream within ~0.5 s of the answer);
       --ws-proxy <bot port> serves the bot's WebSocket through the same port, so one tunnel covers both.)
      Inbound, no flow: exotel voice-ai inbound --number <LP DID> --stream-url wss://… --events https://<public>/events --listen <port> [--ws-proxy <bot port>]
@@ -197,6 +197,7 @@ async function followByPolling(a, legSid, { act, streamXml, flags, send = (req) 
   let sent = false;
   let startStreamAt = null;
   let error = null;
+  let startStreamError = null;
   let wait = pollMs;
   info(`Leg ${legSid} created; following its event history…`);
   try {
@@ -226,12 +227,24 @@ async function followByPolling(a, legSid, { act, streamXml, flags, send = (req) 
     if (seen.has('leg_answered') && !sent) {
       sent = true;
       // StartStream first: a Say sent before it delayed the bot by about 2 s on live calls.
-      const s = await act(legSid, streamXml, 'start-stream');
-      timeline.push({ action: 'StartStream', status: s.status });
-      if (!s.ok) { error = `StartStream failed: HTTP ${s.status} ${apiMessage(s)}`.trim(); break; }
-      const created = s.data && s.data.response && s.data.response.data && s.data.response.data.created_at;
-      startStreamAt = created ? Date.parse(String(created).replace(/^(\S+) (\S+) \+0000 UTC$/, '$1T$2Z')) : null;
-      streamBy = Date.now() + 12000;
+      // The caller is already listening: retry throttling and passing server errors, like the polling does.
+      let s = await act(legSid, streamXml, 'start-stream');
+      for (let i = 1; i < 3 && (s.status === 429 || s.status >= 500); i++) {
+        timeline.push(actRow('StartStream', s));
+        await sleep(250 * 2 ** (i - 1));
+        s = await act(legSid, streamXml, 'start-stream');
+      }
+      timeline.push(actRow('StartStream', s));
+      if (s.ok) {
+        const created = s.data && s.data.response && s.data.response.data && s.data.response.data.created_at;
+        startStreamAt = created ? Date.parse(String(created).replace(/^(\S+) (\S+) \+0000 UTC$/, '$1T$2Z')) : null;
+        streamBy = Date.now() + 12000;
+      } else {
+        // Your endpoint may have started the stream already (scaffold with BOT_WSS set): Exotel then refuses a second
+        // StartStream. Watch a few more seconds for stream_started before calling the call a failure.
+        startStreamError = `StartStream failed: HTTP ${s.status} ${apiMessage(s)}`.trim();
+        streamBy = Date.now() + 5000;
+      }
     }
     if (seen.has('stream_started') || [...seen.keys()].some((n) => ENDED.test(n))) break;
     await sleep(pollMs);
@@ -242,15 +255,35 @@ async function followByPolling(a, legSid, { act, streamXml, flags, send = (req) 
   }
   const streamed = seen.has('stream_started');
   const answered = seen.has('leg_answered') ? Date.parse(seen.get('leg_answered')) : null;
+  const ended = [...seen.keys()].some((n) => ENDED.test(n));
+  let note = null;
+  if (startStreamError && streamed) note = 'Your event endpoint had already started the bot, so Exotel refused the CLI\'s StartStream. Pass --no-follow next time.';
+  else if (startStreamError && !error) error = startStreamError;
+  // Answered but the bot is known not to be on it (StartStream refused, or no stream_started in time): end the call
+  // rather than leave the caller in silence on a billed call. Not after an unknown state (lost contact).
+  let hungUp = false;
+  if (answered && !streamed && !ended && (startStreamError || !error)) {
+    try {
+      const h = await act(legSid, '<Flow><Hangup/></Flow>', 'bot-not-connected');
+      hungUp = !!h.ok;
+      timeline.push(actRow('Hangup', h));
+    } catch (e) {
+      timeline.push({ action: 'Hangup', status: `failed (${e.message})` });
+    }
+  }
   const ms = streamed && answered ? Date.parse(seen.get('stream_started')) - answered : null;
   const toStart = answered && startStreamAt && !Number.isNaN(startStreamAt) ? startStreamAt - answered : null;
   const result = { ok: streamed, leg: legSid, answered: !!answered, botConnected: streamed, answerToStartStreamMs: toStart, answerToBotMs: ms, timeline };
   if (error) result.error = error;
+  if (note) result.note = note;
+  if (hungUp) result.hungUp = true;
   out(result,
     () => `${streamed ? '✔ Bot connected' : error ? `✘ ${error}` : answered ? '✘ Answered, but the bot did not connect' : '✘ Not answered'} (leg ${legSid}`
       + `${toStart !== null ? `; StartStream ${toStart} ms after answer` : ''}${ms !== null ? `; bot on ${ms} ms after answer` : ''})\n`
       + timeline.map((t) => (t.action ? `    → ${t.action} ${t.status}` : `  ${String(t.at).slice(11, 23)} ${t.event}`)).join('\n')
-      + `\n  Follow it: exotel leg get --leg-sid ${legSid}   End it: exotel leg hangup --leg-sid ${legSid}`);
+      + (note ? `\n  ${note}` : '')
+      + (hungUp ? '\n  The bot did not connect, so the call was hung up (no dead air). Check the bot URL.'
+        : `\n  Follow it: exotel leg get --leg-sid ${legSid}   End it: exotel leg hangup --leg-sid ${legSid}`));
   if (toStart !== null && toStart > 700) info('Note: the event history shows leg_answered 1-5 s late. '
     + 'For StartStream within 700 ms of the answer let the CLI answer at your endpoint: --events https://<public>/ --listen <port>.');
   if (!streamed) process.exitCode = EXIT.ERROR;

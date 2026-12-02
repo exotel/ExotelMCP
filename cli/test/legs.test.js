@@ -98,6 +98,58 @@ test('legs polling: a lost connection after the dial keeps the leg SID', async (
   assert.match(r.error, /socket hang up/);
 });
 
+// StartStream replies in turn; every event read returns `history` (a function of whether StartStream has been accepted).
+const followActs = (actReplies, history, waitTimeout = 5) => {
+  const acts = [];
+  let accepted = false;
+  const act = async (leg, xml) => {
+    const kind = /Hangup/.test(xml) ? 'Hangup' : 'StartStream';
+    const r = kind === 'Hangup' ? { ok: true, status: 202 } : actReplies[Math.min(acts.filter((k) => k === 'StartStream').length, actReplies.length - 1)];
+    acts.push(kind);
+    if (kind === 'StartStream' && r.ok) accepted = true;
+    return { data: { response: { data: {} } }, ...r };
+  };
+  const send = async () => history(accepted);
+  return quietly(() => followByPolling(fakeAuth, 'LEG1', { act, streamXml: '<Flow/>', flags: { 'wait-timeout': waitTimeout, json: true }, send, sleep: async () => {}, pollMs: 1 }))
+    .then((r) => ({ r, acts }));
+};
+
+test('legs follow: StartStream is retried on 429/5xx', async () => {
+  const { r, acts } = await followActs([{ ok: false, status: 503 }, { ok: false, status: 429 }, { ok: true, status: 202 }],
+    (ok) => (ok ? events('leg_answered', 'stream_started') : events('leg_answered')));
+  assert.strictEqual(r.botConnected, true, JSON.stringify(r));
+  assert.deepStrictEqual(acts, ['StartStream', 'StartStream', 'StartStream']);
+});
+
+test('legs follow: a refused StartStream is fine when the endpoint already started the bot (BOT_WSS set)', async () => {
+  const { r, acts } = await followActs([{ ok: false, status: 409, data: { response: { error_data: { message: 'stream already active' } } } }],
+    () => events('leg_answered', 'stream_started'));
+  assert.strictEqual(r.ok, true, JSON.stringify(r));
+  assert.strictEqual(r.error, undefined);
+  assert.match(r.note, /--no-follow/);
+  assert.deepStrictEqual(acts, ['StartStream'], 'no hangup on a working call');
+});
+
+test('legs follow: answered but the bot cannot start: the call is hung up (no dead air)', async () => {
+  const { r, acts } = await followActs([{ ok: false, status: 400, code: 3001, message: 'bad stream url', data: { response: { error_data: { code: 3001, message: 'bad stream url' } } } }] /* as rest.send returns it */,
+    () => events('leg_answered'), 0.3);
+  assert.strictEqual(r.ok, false);
+  assert.match(r.error, /StartStream failed: HTTP 400/);
+  assert.deepStrictEqual(acts, ['StartStream', 'Hangup']);
+  assert.strictEqual(r.hungUp, true);
+  assert.strictEqual(r.timeline.find((t) => t.action === 'StartStream').code, 3001, "Exotel's error code is kept");
+});
+
+test('legs follow: a lost connection after the answer does not hang up (the bot may be on the call)', async () => {
+  let n = 0;
+  const acts = [];
+  const act = async (leg, xml) => { acts.push(/Hangup/.test(xml) ? 'Hangup' : 'StartStream'); return { ok: true, status: 202, data: {} }; };
+  const send = async () => { if (n++ > 0) throw new Error('socket hang up'); return events('leg_answered'); };
+  const r = await quietly(() => followByPolling(fakeAuth, 'LEG1', { act, streamXml: '<Flow/>', flags: { 'wait-timeout': 5, json: true }, send, sleep: async () => {}, pollMs: 1 }));
+  assert.deepStrictEqual(acts, ['StartStream']);
+  assert.match(r.error, /socket hang up/);
+});
+
 test('npm test runs every test file', () => {
   const script = require('../package.json').scripts.test;
   for (const f of fs.readdirSync(path.join(__dirname)).filter((n) => n.endsWith('.test.js'))) assert.ok(script.includes(`test/${f}`), `${f} is missing from npm test`);
