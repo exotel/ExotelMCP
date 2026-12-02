@@ -66,8 +66,8 @@ async function handle(event) {
       await legAction(leg, '<Flow><Answer/></Flow>', 'answer');
       break;
     case 'leg_answered':
-      // Greet, then hand the call to your bot. Act only after leg_answered: actions sent while ringing are lost.
-      await legAction(leg, '<Flow><Say>Hello from your Exotel event endpoint.</Say></Flow>', 'greeting');
+      // Hand the call to your bot at once (no greeting: the bot speaks first). Act only after leg_answered: actions sent while ringing are lost.
+      // No BOT_WSS: only acknowledge. Whatever placed the call (exotel voice-ai call, exotel_legs_call_bot) starts the bot itself.
       if (BOT_WSS) await legAction(leg, `<Flow><StartStream streamType="bidirectional" streamUrl="${xmlAttr(BOT_WSS)}"/></Flow>`, 'stream');
       break;
     case 'leg_terminated':
