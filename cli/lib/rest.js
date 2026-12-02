@@ -79,9 +79,14 @@ function buildRequest(auth, { method = 'GET', host = 'api', path, query, json, f
 }
 
 /** Request preview with the credential removed, for --dry-run. */
+/** ExoML attributes that carry secrets (StartPlay auth, StartRecording storage credentials): never shown in previews. */
+const hideSecrets = (s) => (typeof s === 'string' ? s.replace(/\b(password|storageURLKey|storageURLToken)="[^"]*"/g, '$1="<hidden>"') : s);
+
 function preview(req) {
   let body = req.body;
   if (body && req.headers['Content-Type'] === 'application/json') body = JSON.parse(body);
+  if (body && typeof body === 'object' && typeof body.exoml === 'string') body = { ...body, exoml: hideSecrets(body.exoml) };
+  else body = hideSecrets(body);
   return { method: req.method, url: req.url, contentType: req.headers['Content-Type'] || null, body: body ?? null };
 }
 
