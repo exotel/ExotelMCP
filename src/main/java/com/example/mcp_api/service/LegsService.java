@@ -66,6 +66,13 @@ public class LegsService {
     /** call_bot returns within this time, under the usual 60 s proxy/ALB idle and MCP client timeouts; a call still ringing
      *  then is reported with its legSid to follow with exotel_legs_get. */
     static final long MAX_CALL_BOT_MS = 40_000;
+    /** Per-request timeout. No request starts unless it can finish inside the budget, so the worst case is the budget plus
+     *  StartStream (first try is always sent once answered) plus one hangup: 40 + 5 + 5 = 50 s. */
+    static final long REQUEST_MS = 5_000;
+    /** After Exotel accepts StartStream, stream_started must appear within this window, or the bot is known not to have connected. */
+    static final long STREAM_WINDOW_MS = 12_000;
+    /** call_bot rings at most this long, so the leg is answered or gone well before the tool returns (ring + 5 s history lag < budget). */
+    static final int MAX_CALL_BOT_RING_SEC = 25;
 
     static final Set<String> ENDED = Set.of("leg_terminated", "leg_failed_to_create", "leg_failed", "leg_disconnected", "leg_completed");
 
@@ -90,15 +97,15 @@ public class LegsService {
             @ToolParam(description = "Exotel VoiceBot ID (use this or streamUrl)", required = false) String botId,
             @ToolParam(description = "Your own bot's wss:// URL (use this or botId)", required = false) String streamUrl,
             @ToolParam(description = "Optional correlation id sent back in events (custom_param)", required = false) String customParam,
-            @ToolParam(description = "Seconds to ring before giving up (10-45, default 30). The tool itself returns within about 40 s; a call still ringing then is reported with its legSid (follow it with exotel_legs_get)", required = false) Integer ringTimeoutSec) {
+            @ToolParam(description = "Seconds to ring before giving up (10-25, default 20). The tool returns within about 40 s; for longer ringing use exotel_legs_dial", required = false) Integer ringTimeoutSec) {
         try {
             ObjectNode body = legBody(to, exophone, eventsUrl, customParam); // input checks first: nothing is sent on bad input
             Cpaas c = cpaas();
             String url = resolveStream(botId, streamUrl);
-            int ring = clamp(ringTimeoutSec, 10, 45, 30);
+            int ring = clamp(ringTimeoutSec, 10, MAX_CALL_BOT_RING_SEC, 20);
             body.put("ring_timeout", ring);
             logger.info("Legs bot call: account={}, to={}, from={}, bot={}", c.accountSid(), mask(to), mask(exophone), botId != null ? botId : "custom");
-            ObjectNode out = runBotCall(api(c), body, streamXml(url), Math.min((ring + 15) * 1000L, MAX_CALL_BOT_MS), POLL_MS);
+            ObjectNode out = runBotCall(api(c), body, streamXml(url), MAX_CALL_BOT_MS, POLL_MS, STREAM_WINDOW_MS, REQUEST_MS);
             logger.info("Legs bot call done: account={}, legSid={}, answered={}, botConnected={}, hungUp={}, error={}", c.accountSid(),
                 out.path("legSid").asText("-"), out.path("answered").asBoolean(), out.path("botConnected").asBoolean(),
                 out.path("hungUp").asBoolean(), out.path("error").asText("-"));
@@ -280,8 +287,9 @@ public class LegsService {
     // ======================== OUTBOUND BOT CALL ========================
 
     /** Dial, wait for leg_answered, send StartStream at once (no greeting: the bot speaks first), wait for stream_started. */
-    ObjectNode runBotCall(Api api, ObjectNode createBody, String streamXml, long budgetMs, long pollMs) throws Exception {
+    ObjectNode runBotCall(Api api, ObjectNode createBody, String streamXml, long budgetMs, long pollMs, long streamWindowMs, long requestMs) throws Exception {
         long start = System.currentTimeMillis();
+        long end = start + budgetMs;
         ObjectNode out = om.createObjectNode();
         Resp created = api.call("POST", "/legs", om.writeValueAsString(createBody));
         if (!created.ok()) {
@@ -304,13 +312,14 @@ public class LegsService {
         boolean historySeen = false;
         boolean startStreamFailed = false;
         try {
-        while (System.currentTimeMillis() - start < budgetMs && System.currentTimeMillis() < streamDeadline) {
+        // A request starts only if it can finish (requestMs) inside the budget.
+        while (System.currentTimeMillis() + requestMs <= end && System.currentTimeMillis() < streamDeadline) {
             Resp ev = api.call("GET", "/legs/" + leg + "/external_events", null);
             if (ev.status() == 429 || ev.status() >= 500) {
                 // Throttled or a passing server error: wait longer each time, keep the call.
                 timeline.addObject().put("poll", "HTTP " + ev.status() + ", retrying");
                 wait = Math.min(Math.max(wait, 250) * 2, MAX_BACKOFF_MS);
-                if (pollMs > 0) Thread.sleep(wait);
+                if (pollMs > 0) Thread.sleep(Math.max(0, Math.min(wait, end - requestMs - System.currentTimeMillis())));
                 continue;
             }
             if (!ev.ok() && (ev.status() != 404 || historySeen)) {
@@ -335,7 +344,8 @@ public class LegsService {
                 // The caller is already on the line: retry throttling and passing server errors like the polling does.
                 Resp s = api.call("POST", "/legs/" + leg + "/actions", actionBody(streamXml, "start-stream"));
                 long back = 250;
-                for (int attempt = 1; attempt < START_STREAM_ATTEMPTS && (s.status() == 429 || s.status() >= 500); attempt++) {
+                for (int attempt = 1; attempt < START_STREAM_ATTEMPTS && (s.status() == 429 || s.status() >= 500)
+                        && System.currentTimeMillis() + back + requestMs <= end; attempt++) {
                     timeline.addObject().put("action", "StartStream HTTP " + s.status() + ", retrying");
                     if (pollMs > 0) Thread.sleep(back);
                     back = Math.min(back * 2, MAX_BACKOFF_MS);
@@ -348,7 +358,7 @@ public class LegsService {
                     startStreamFailed = true;
                     break;
                 }
-                streamDeadline = System.currentTimeMillis() + 12_000;
+                streamDeadline = System.currentTimeMillis() + streamWindowMs;
             }
             if (seen.contains("stream_started") || ENDED.stream().anyMatch(seen::contains)) break;
             if (pollMs > 0) Thread.sleep(pollMs);
@@ -367,9 +377,11 @@ public class LegsService {
         boolean ended = ENDED.stream().anyMatch(seen::contains);
         out.put("answered", answered);
         out.put("botConnected", streaming);
-        // Answered but the bot is known not to be on it (StartStream refused, or no stream_started in time): the caller
-        // would sit in silence on a billed call, so end it. Not after an unknown state (lost contact, interrupted).
-        if (answered && !streaming && !ended && (startStreamFailed || !out.has("error"))) {
+        boolean windowPassed = System.currentTimeMillis() >= streamDeadline;
+        // Answered but the bot is known not to be on it (StartStream refused, or its stream window passed without
+        // stream_started): the caller would sit in silence on a billed call, so end it. Not when the tool's own time ran
+        // out while the bot may still be connecting, and not after an unknown state (lost contact, interrupted).
+        if (answered && !streaming && !ended && (startStreamFailed || (windowPassed && !out.has("error")))) {
             boolean hungUp = false;
             try {
                 hungUp = api.call("POST", "/legs/" + leg + "/actions", actionBody("<Flow><Hangup/></Flow>", "bot-not-connected")).ok();
@@ -395,6 +407,8 @@ public class LegsService {
         else if (!answered && ENDED.stream().noneMatch(seen::contains))
             out.put("note", "Still not answered; the leg rings until its ring timeout. Follow it with exotel_legs_get legSid=" + leg + ".");
         else if (!answered) out.put("note", "The call ended without an answer.");
+        else if (!streaming && sent && !windowPassed && !out.has("error")) out.put("note", "Answered and StartStream accepted; the bot was still connecting when this tool returned. "
+            + "Follow it with exotel_legs_get legSid=" + leg + " (look for stream_started); end it with exotel_legs_action legSid=" + leg + " exoml=<Flow><Hangup/></Flow>.");
         else if (!streaming && !out.has("error")) out.put("note", "Answered, but the bot did not connect. Check the bot URL; see exotel_legs_get legSid=" + leg
             + "; end it with exotel_legs_action legSid=" + leg + " exoml=<Flow><Hangup/></Flow>.");
         else if (streaming) out.put("next", "The bot is on the call. Follow it with exotel_legs_get legSid=" + leg + "; end it with exotel_legs_action legSid=" + leg + " exoml=<Flow><Hangup/></Flow>.");
@@ -418,7 +432,7 @@ public class LegsService {
     Api api(Cpaas c) {
         return (method, path, json) -> {
             HttpRequest.Builder b = HttpRequest.newBuilder(URI.create(c.base() + "/v2/accounts/" + c.accountSid() + path))
-                .timeout(Duration.ofSeconds(8)) // with MAX_CALL_BOT_MS keeps call_bot under ~56 s worst case
+                .timeout(Duration.ofMillis(REQUEST_MS)) // see REQUEST_MS: call_bot stays under ~50 s worst case
                 .header("Authorization", "Basic " + c.basic())
                 .header("Accept", "application/json");
             if (json != null) b.header("Content-Type", "application/json").method(method, HttpRequest.BodyPublishers.ofString(json));
