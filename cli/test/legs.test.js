@@ -156,6 +156,13 @@ test('legs follow: StartStream accepted but no stream_started within the stream 
   assert.strictEqual(r.hungUp, true);
 });
 
+test('legs follow: history errors through the stream window leave the state unknown: no hangup', async () => {
+  const { r, acts } = await followActs([{ ok: true, status: 202 }], (ok) => (ok ? { ok: false, status: 503, data: {} } : events('leg_answered')), 5, { windowMs: 100 });
+  assert.deepStrictEqual(acts, ['StartStream'], 'no hangup on an unseen call');
+  assert.strictEqual(r.hungUp, undefined);
+  assert.match(r.error, /may be on the call/);
+});
+
 test('legs follow: a lost connection after the answer does not hang up (the bot may be on the call)', async () => {
   let n = 0;
   const acts = [];

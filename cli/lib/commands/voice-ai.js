@@ -201,6 +201,7 @@ async function followByPolling(a, legSid, { act, streamXml, flags, send = (req) 
   let error = null;
   let startStreamError = null;
   let wait = pollMs;
+  let lastGoodRead = 0; // when an event-history read last succeeded
   info(`Leg ${legSid} created; following its event history…`);
   try {
   while (Date.now() < deadline && Date.now() < streamBy) {
@@ -218,6 +219,7 @@ async function followByPolling(a, legSid, { act, streamXml, flags, send = (req) 
       break;
     }
     wait = pollMs;
+    if (r.ok) lastGoodRead = Date.now();
     const list = (r.ok && r.data && r.data.response && r.data.response.data && r.data.response.data.external_events) || [];
     for (const e of list) {
       const name = e.event_info && e.event_info.event_name;
@@ -266,6 +268,10 @@ async function followByPolling(a, legSid, { act, streamXml, flags, send = (req) 
   // stream_started): end the call rather than leave the caller in silence on a billed call. Not after an unknown
   // state (lost contact).
   const windowPassed = Date.now() >= streamBy;
+  // The window only proves the bot is missing if the history was read near its end; if reads kept failing (429/5xx),
+  // stream_started may be there unseen, so the state is unknown.
+  if (windowPassed && sent && !startStreamError && !streamed && !ended && !error && lastGoodRead < streamBy - windowMs / 4)
+    error = 'Could not read the call\'s events at the end of the stream window; the bot may be on the call';
   let hungUp = false;
   if (answered && !streamed && !ended && (startStreamError || (windowPassed && !error))) {
     try {
