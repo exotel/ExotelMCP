@@ -1,5 +1,5 @@
 'use strict';
-// Exotel-hosted VoiceBot workflow: create → attach a number → test call → transcript → debug.
+// Exotel-hosted VoiceBot workflow: create → call → transcript → prompt → attach a number → debug.
 // Uses the Exotel MCP server for bot creation/calls and the VoiceBot / CPaaS REST APIs for lookups,
 // so every step works against the live platform today.
 const creds = require('./credentials');
@@ -12,9 +12,10 @@ const USAGE = `Exotel-hosted VoiceBot, end to end:
   exotel voicebot create --prompt "<what the bot does, its greeting, language, rules>" [--wait]
   exotel voicebot list
   exotel voicebot attach --number <ExoPhone E.164> --app-id <app_id>     inbound: route the number to the bot's flow
-  exotel voicebot test-call --bot-id <id> --to <your E.164> [--caller-id <ExoPhone>] [--wait]   $
+  exotel voicebot call --bot-id <id> --to <E.164> [--caller-id <your ExoPhone>] [--wait]   $
   exotel voicebot transcript --call-sid <CallSid>   (or --session <uuid>)
-  exotel voicebot debug --call-sid <CallSid>         why a call failed or went wrong`;
+  exotel voicebot debug --call-sid <CallSid>         why a call failed or went wrong
+`;
 
 const auth = requireAuth;
 
@@ -53,7 +54,7 @@ async function create(flags) {
     const next = `exotel mcp call exotel_voicebot_creation_status generationId=${generationId}`;
     return out({ ok: true, generationId, next }, `Bot generation started: ${generationId}. Check it with: ${next}\n(or pass --wait next time to wait for it)`);
   }
-  info(`Generating bot (${generationId})…`);
+  info(`Generating bot… (generation ${generationId}; this is not the bot ID)`);
   const deadline = Date.now() + Number(flags.timeout || 240) * 1000;
   let status;
   let last;
@@ -68,7 +69,7 @@ async function create(flags) {
   if (!/completed|success|done/.test(status)) throw new CliError(`Bot not ready after ${flags.timeout || 240}s; check later with \`exotel voicebot list\`.`, EXIT.ERROR, { generationId });
   const botId = findKey(last, ['bot_id', 'voicebot_id', 'botId', 'voiceBotId']);
   out({ ok: true, generationId, botId: botId || null, status, response: last },
-    () => `✔ VoiceBot ready${botId ? `: ${botId}` : ''}\nNext: exotel voicebot test-call --bot ${botId || '<id from exotel voicebot list>'} --to <your number> --wait`);
+    () => `✔ VoiceBot ready.${botId ? ` Bot ID: ${botId}` : ''}\nNext: exotel voicebot call --bot-id ${botId || '<id from exotel voicebot list>'} --to <number>   then: exotel voicebot transcript --call-sid <CallSid>`);
 }
 
 // ------------------------------------------------------------------ attach a number (inbound)

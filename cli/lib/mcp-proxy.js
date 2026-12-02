@@ -12,7 +12,7 @@ const NOT_LOGGED_IN = 'not logged in. Run `exotel login` (or `exotel init`) in a
 
 // Re-reads the saved credentials (file or EXOTEL_* environment) on every request, so `exotel logout` stops a
 // running proxy at once and a rotated key is used without restarting the agent. Returns null after logout.
-function makeClientSource(creds, Client = McpClient) {
+function makeClientSource(creds, Client = McpClient, options = {}) {
   let key = null;
   let client = null;
   return () => {
@@ -30,19 +30,22 @@ function makeClientSource(creds, Client = McpClient) {
     const k = JSON.stringify(c.auth);
     if (k !== key) {
       key = k;
-      client = new Client(c.auth);
+      client = new Client(c.auth, options);
     }
     return client;
   };
 }
 
-async function run() {
+async function run(flags = {}) {
   const creds = require('./credentials');
   if (!creds.load()) {
     process.stderr.write(`exotel mcp proxy: ${NOT_LOGGED_IN}\n`);
     process.exit(4);
   }
-  const currentClient = makeClientSource(creds);
+  // --toolsets voicebot,calls (or EXOTEL_MCP_TOOLSETS): the agent sees only those tool groups, so it picks faster.
+  const ts = require('./clients').normToolsets(flags.toolsets || process.env.EXOTEL_MCP_TOOLSETS);
+  const base = require('./mcp').serverUrl();
+  const currentClient = makeClientSource(creds, McpClient, ts ? { url: `${base}${base.includes('?') ? '&' : '?'}toolsets=${ts}` } : {});
   const write = (msg) => process.stdout.write(`${JSON.stringify(msg)}\n`);
   const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
   let pending = Promise.resolve();

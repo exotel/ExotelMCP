@@ -21,6 +21,7 @@ test('parseArgs handles booleans, values, = form and -y', () => {
 });
 
 test('classify marks billed and destructive tools', () => {
+  assert.strictEqual(classify('exotel_voicebot_find_session_by_call_sid'), 'safe');
   assert.strictEqual(classify('exotel_voicebot_place_call'), 'spend');
   assert.strictEqual(classify('exotel_connect_voice_ai'), 'spend');
   assert.strictEqual(classify('exotel_sms_send_single'), 'spend');
@@ -207,12 +208,35 @@ test('mcp proxy re-reads credentials per request: logout stops it, a new key swa
   assert.strictEqual(current(), null, 'unreadable credentials count as logged out');
 });
 
+test('agents can ask for only the tools they need (toolsets); there is no memory toolset for now', () => {
+  const clients = require('../lib/clients');
+  assert.strictEqual(clients.normToolsets('voicebot, calls,memory,bogus'), 'voicebot,calls');
+  assert.strictEqual(clients.normToolsets(undefined), '');
+  const pc = clients.proxyCommand('voicebot,calls');
+  assert.deepStrictEqual(pc.args.slice(-2), ['--toolsets', 'voicebot,calls']);
+  assert.ok(!clients.proxyCommand().args.includes('--toolsets'));
+});
+
+test('no voicebot prompt command (its MCP tool left main in CV-2864); memory commands are gone', () => {
+  const { spawnSync } = require('child_process');
+  const bin = require('path').join(__dirname, '..', 'bin', 'exotel.js');
+  const env = { ...process.env, EXOTEL_AUTH_JSON: JSON.stringify({ token: Buffer.from('k:t').toString('base64'), account_sid: 'acme1', api_domain: 'https://api.in.exotel.com' }), EXOTEL_CONFIG_DIR: '/nonexistent' };
+  const run = (args) => spawnSync(process.execPath, [bin, ...args, '--json'], { env, input: '', encoding: 'utf8' });
+  assert.notStrictEqual(run(['voicebot', 'prompt', '--bot-id', '1333a954-b9d4-4458-b77b-a1ab91bf719b', '--text', 'You are a friendly receptionist for a clinic.', '--dry-run']).status, 0, 'no voicebot prompt');
+  assert.notStrictEqual(run(['memory', 'get', '--phone', '+919876543210']).status, 0, 'no exotel memory command');
+  assert.notStrictEqual(run(['voicebot', 'memory', 'on', '--bot-id', 'abc']).status, 0, 'no voicebot memory');
+  const help = spawnSync(process.execPath, [bin, '--help'], { env, encoding: 'utf8' }).stdout;
+  assert.doesNotMatch(help, /voicebot[^\n]*\bprompt\b/, 'help does not list voicebot prompt');
+  const readme = require('fs').readFileSync(require('path').join(__dirname, '..', 'README.md'), 'utf8');
+  assert.doesNotMatch(readme, /exotel voicebot[^\n]*\\\| prompt/, 'README does not list voicebot prompt');
+});
+
 test('Windows: agents start the relay through cmd /c (exotel and npx are .cmd shims there)', () => {
-  const win = clients.proxyCommand('win32');
+  const win = clients.proxyCommand(undefined, 'win32');
   assert.strictEqual(win.command, 'cmd');
   assert.deepStrictEqual(win.args.slice(0, 1), ['/c']);
   assert.deepStrictEqual(win.args.slice(-2), ['mcp', 'proxy']);
-  const unix = clients.proxyCommand('linux');
+  const unix = clients.proxyCommand(undefined, 'linux');
   assert.notStrictEqual(unix.command, 'cmd');
   assert.deepStrictEqual(unix.args.slice(-2), ['mcp', 'proxy']);
 });
@@ -316,5 +340,27 @@ test('call status lookups: a failure says why and is not the call result', async
     assert.strictEqual(t.lastError, 'HTTP 401: Unauthorized', 'the reason is kept for the result');
   } finally {
     delete process.env.EXOTEL_QUIET;
+  }
+});
+
+test('toolsets: an older exotel on PATH is not used (it would refuse --toolsets); mcp config honours --toolsets', () => {
+  const clients = require('../lib/clients');
+  const own = require('../package.json').version;
+  const pc = clients.proxyCommand('calls', 'linux', () => '0.1.6');
+  assert.strictEqual(pc.command, 'npx');
+  assert.ok(pc.args.includes(`exotel-cli@${own}`), JSON.stringify(pc));
+  const { spawnSync } = require('child_process');
+  const r = spawnSync(process.execPath, [path.join(__dirname, '..', 'bin', 'exotel.js'), 'mcp', 'config', '--toolsets', 'voicebot', '--json'], { encoding: 'utf8' });
+  assert.deepStrictEqual(JSON.parse(r.stdout).mcpServers.exotel.args.slice(-2), ['--toolsets', 'voicebot']);
+});
+
+test('--caller-id: a failed ExoPhone lookup warns and calls anyway (it only refuses a number known not to be yours)', async () => {
+  const keep = { j: process.env.EXOTEL_AUTH_JSON, h: process.env.EXOTEL_ALLOW_CUSTOM_HOST };
+  process.env.EXOTEL_AUTH_JSON = JSON.stringify({ token: Buffer.from('k:t').toString('base64'), account_sid: 'acme1', api_domain: 'https://127.0.0.1:1' });
+  process.env.EXOTEL_ALLOW_CUSTOM_HOST = '1';
+  try {
+    assert.strictEqual(await require('../lib/guided').callerId({ 'caller-id': '+918000000000' }), '+918000000000');
+  } finally {
+    for (const [k, v] of [['EXOTEL_AUTH_JSON', keep.j], ['EXOTEL_ALLOW_CUSTOM_HOST', keep.h]]) if (v === undefined) delete process.env[k]; else process.env[k] = v;
   }
 });
