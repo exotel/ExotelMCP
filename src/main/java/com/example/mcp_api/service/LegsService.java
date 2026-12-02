@@ -311,6 +311,7 @@ public class LegsService {
         long wait = pollMs;
         boolean historySeen = false;
         boolean startStreamFailed = false;
+        long lastGoodRead = 0; // when an event-history read last succeeded
         try {
         // A request starts only if it can finish (requestMs) inside the budget.
         while (System.currentTimeMillis() + requestMs <= end && System.currentTimeMillis() < streamDeadline) {
@@ -328,7 +329,7 @@ public class LegsService {
                 out.put("error", failure("Reading the call's events", ev));
                 break;
             }
-            if (ev.ok()) historySeen = true;
+            if (ev.ok()) { historySeen = true; lastGoodRead = System.currentTimeMillis(); }
             wait = pollMs;
             for (JsonNode e : events(ev)) {
                 String name = e.path("event_info").path("event_name").asText("");
@@ -378,6 +379,12 @@ public class LegsService {
         out.put("answered", answered);
         out.put("botConnected", streaming);
         boolean windowPassed = System.currentTimeMillis() >= streamDeadline;
+        // The window only proves the bot is missing if the history was read near its end; if reads kept failing
+        // (429/5xx), stream_started may be there unseen, so the state is unknown.
+        if (windowPassed && !streaming && !ended && !startStreamFailed && !out.has("error")
+                && lastGoodRead < streamDeadline - streamWindowMs / 4) {
+            out.put("error", "Could not read the call's events at the end of the stream window; the bot may be on the call.");
+        }
         // Answered but the bot is known not to be on it (StartStream refused, or its stream window passed without
         // stream_started): the caller would sit in silence on a billed call, so end it. Not when the tool's own time ran
         // out while the bot may still be connecting, and not after an unknown state (lost contact, interrupted).

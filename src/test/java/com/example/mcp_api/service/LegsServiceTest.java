@@ -286,6 +286,22 @@ class LegsServiceTest {
     }
 
     @Test
+    void historyErrorsThroughTheStreamWindowDoNotHangUp() throws Exception {
+        java.util.List<String> actions = new java.util.ArrayList<>();
+        LegsService.Api api = (m, p, j) -> {
+            if ("POST".equals(m) && p.endsWith("/legs")) return dialed();
+            if ("POST".equals(m)) { actions.add(j.contains("Hangup") ? "Hangup" : "StartStream"); return new LegsService.Resp(202, "{}", "rq"); }
+            if (!actions.isEmpty()) return new LegsService.Resp(503, "{}", "rq"); // every read after StartStream fails
+            return new LegsService.Resp(200, "{\"response\":{\"data\":{\"external_events\":[{\"event_info\":{\"event_name\":"
+                + "\"leg_answered\"},\"date_created\":\"2026-11-11T05:04:22Z\"}]}}}", "rq");
+        };
+        ObjectNode out = new LegsService().runBotCall(api, body(), LegsService.streamXml("wss://bot/x"), 5000, 0, 100, 0);
+        assertEquals(java.util.List.of("StartStream"), actions, "state unknown: no hangup");
+        assertFalse(out.has("hungUp"), out.toString());
+        assertTrue(out.path("note").asText().contains("Hangup"), "gives the hangup command: " + out);
+    }
+
+    @Test
     void noRequestStartsThatCouldRunPastTheBudget() throws Exception {
         java.util.concurrent.atomic.AtomicInteger gets = new java.util.concurrent.atomic.AtomicInteger();
         LegsService.Api api = (m, p, j) -> {
