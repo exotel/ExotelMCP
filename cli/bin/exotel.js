@@ -132,8 +132,11 @@ function cmdLogout(flags = {}) {
   // config backups older versions of this CLI made (they used to write the token into agent configs).
   const c = creds.load();
   const secrets = [];
-  if (c && c.source !== 'env') {
-    const a = c.auth;
+  // Both the EXOTEL_* env credentials and the saved file: either may be the one older backups hold.
+  let fromEnv = null;
+  try { fromEnv = creds.fromEnv(); } catch { /* malformed EXOTEL_AUTH_JSON: nothing to scrub from it */ }
+  const saved = creds.loadFile();
+  for (const a of [fromEnv, saved && saved.auth].filter(Boolean)) {
     const pair = creds.apiKeyPair(a) || {}; // VoiceBot- or CQA-only logins have no key:token pair
     secrets.push(a.token, JSON.stringify(a), pair.apiKey, pair.apiToken, a.voicebot_api_token, a.calls_api_token, a.cqa_api_key);
   }
@@ -197,7 +200,7 @@ async function cmdMcp(sub, flags) {
   if (sub === 'proxy') return require('../lib/mcp-proxy').run(flags);
   if (sub === 'config') {
     // The setup to paste into any MCP client: it runs the local relay, so it contains no credentials.
-    const pc = clients.proxyCommand();
+    const pc = clients.proxyCommand(flags.toolsets);
     const cfg = { mcpServers: { exotel: pc } };
     out(cfg, `Add this to your MCP client's config (no credentials in it; the relay reads your exotel login):\n${JSON.stringify(cfg, null, 2)}`);
     return null;
@@ -354,11 +357,15 @@ function findStatus(data) {
 
 async function waitForCall(callSid, statusTool, flags) {
   const progress = require('../lib/progress');
+  const before = process.exitCode;
   const r = await progress.follow(async () => {
     const res = await runTool(statusTool, { callSid }, { ...flags, 'dry-run': false }, { quiet: true });
+    // A failed lookup is a reason to retry, not the call's result: say why, and keep the exit code for the outcome.
+    if (!res.ok) throw new Error(String(res.text || JSON.stringify(res.data) || 'status lookup failed').replace(/\s+/g, ' ').slice(0, 200));
     return { status: findStatus(res.data), data: res.data !== undefined ? res.data : res.text };
   }, { timeoutSec: Number(flags.timeout || flags['wait-timeout'] || 300) });
-  return { status: r.status, seconds: r.seconds, details: r.data };
+  process.exitCode = before;
+  return { status: r.status, seconds: r.seconds, details: r.data, ...(r.lastError ? { lastLookupError: r.lastError } : {}) };
 }
 
 async function placeAndMaybeWait(tool, args, flags, statusTool, { label = 'call', voicebot = false, confirmText } = {}) {
@@ -380,7 +387,7 @@ async function placeAndMaybeWait(tool, args, flags, statusTool, { label = 'call'
   }
   progress.info(`✔ Exotel accepted the call (CallSid ${callSid}). Your phone should ring in a few seconds; answer it.`);
   result.final = await waitForCall(callSid, statusTool, flags);
-  if (result.final.status !== 'completed') process.exitCode = EXIT.ERROR;
+  process.exitCode = result.final.status === 'completed' ? 0 : EXIT.ERROR;
   out(result, () => progress.summary({ status: result.final.status, callSid, next: progress.nextSteps(result.final.status, callSid, { voicebot }) }));
   return result;
 }

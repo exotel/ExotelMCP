@@ -106,15 +106,26 @@ function assertExotelHost(url) {
   }
 }
 
+/** Node's fetch says only "fetch failed"; add the cause (ECONNREFUSED, ENOTFOUND, certificate errors…). */
+function withCause(e) {
+  const c = e && e.cause;
+  const why = c ? (c.code || c.message || String(c)) : '';
+  if (why && e.message && !e.message.includes(why)) e.message = `${e.message} (${why})`;
+  return e;
+}
+
 async function send(req, { timeoutMs = 30000 } = {}) {
   if (req.headers && Object.keys(req.headers).some((h) => h.toLowerCase() === 'authorization')) assertExotelHost(req.url);
   // Safety net: no request that changes anything leaves the CLI unless a command asked the user first.
   if (req.method && req.method !== 'GET' && !req.approved) {
     throw new CliError(`Internal safety check: ${req.method} ${String(req.url).replace(/\?.*/, '')} was not confirmed. Nothing was sent.`, EXIT.ERROR);
   }
-  const res = await fetch(req.url, {
-    method: req.method, headers: req.headers, body: req.body, signal: AbortSignal.timeout(timeoutMs),
-  });
+  let res;
+  try {
+    res = await fetch(req.url, { method: req.method, headers: req.headers, body: req.body, signal: AbortSignal.timeout(timeoutMs) });
+  } catch (e) {
+    throw withCause(e);
+  }
   const text = await res.text();
   let data;
   try {
@@ -140,4 +151,4 @@ async function send(req, { timeoutMs = 30000 } = {}) {
   return result;
 }
 
-module.exports = { approve, hosts, expandPath, seg, buildRequest, preview, send, TRUNK_ERRORS, assertExotelHost };
+module.exports = { withCause, approve, hosts, expandPath, seg, buildRequest, preview, send, TRUNK_ERRORS, assertExotelHost };

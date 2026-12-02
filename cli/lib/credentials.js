@@ -85,6 +85,11 @@ function fromEnv(env = process.env) {
 function load() {
   const env = fromEnv();
   if (env) return { auth: env, source: 'env' };
+  return loadFile();
+}
+
+/** The saved credentials file only, even when EXOTEL_* env vars are set (logout scrubs both). */
+function loadFile() {
   const file = credentialsPath();
   if (!fs.existsSync(file)) return null;
   const auth = JSON.parse(fs.readFileSync(file, 'utf8'));
@@ -155,5 +160,5 @@ async function verify(auth, { timeoutMs = 15000 } = {}) {
 }
 
 module.exports = {
-  REGIONS, configDir, credentialsPath, buildAuth, fromEnv, load, save, remove, mask, products, apiKeyPair, verify,
+  REGIONS, configDir, credentialsPath, buildAuth, fromEnv, load, loadFile, save, remove, mask, products, apiKeyPair, verify,
 };

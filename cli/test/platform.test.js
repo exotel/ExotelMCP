@@ -731,11 +731,12 @@ test('starter servers survive junk input and refuse requests without the secret'
   for (const s of servers) {
     // Without a secret configured it must refuse to start.
     const noSecret = spawnSync(s.cmd, [s.file], { env: { PATH: process.env.PATH, PORT: '0' }, timeout: 5000 });
-    assert.notStrictEqual(noSecret.status, 0, `${path.basename(s.file)} must not start without a secret`);
+    // status null means it was still running when the timeout killed it, i.e. it started: that is a failure too.
+    assert.ok(noSecret.status !== null && noSecret.status !== 0, `${path.basename(s.file)} must not start without a secret (status ${noSecret.status})`);
     if (s.post) {
       // Nor without the API credentials it needs to act on the call.
       const noApi = spawnSync(s.cmd, [s.file], { env: { PATH: process.env.PATH, PORT: '0', EXOTEL_EVENTS_TOKEN: 's3cret' }, timeout: 5000 });
-      assert.notStrictEqual(noApi.status, 0, `${path.basename(s.file)} must not start without EXOTEL_API_KEY/TOKEN/ACCOUNT_SID`);
+      assert.ok(noApi.status !== null && noApi.status !== 0, `${path.basename(s.file)} must not start without EXOTEL_API_KEY/TOKEN/ACCOUNT_SID (status ${noApi.status})`);
     }
     const port = await freePort();
     const child = sp(s.cmd, [s.file], { env: { PATH: process.env.PATH, PORT: String(port), ...s.env } });
