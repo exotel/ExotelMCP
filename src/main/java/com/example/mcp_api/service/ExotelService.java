@@ -55,6 +55,11 @@ public class ExotelService {
         PoolingHttpClientConnectionManager connectionManager = new PoolingHttpClientConnectionManager();
         connectionManager.setMaxTotal(50); // Maximum total connections
         connectionManager.setDefaultMaxPerRoute(20); // Maximum connections per route
+        // Connect timeout: without it an unreachable host holds the tool call until the OS gives up.
+        connectionManager.setDefaultConnectionConfig(org.apache.hc.client5.http.config.ConnectionConfig.custom()
+            .setConnectTimeout(Timeout.ofSeconds(10))
+            .setSocketTimeout(Timeout.ofSeconds(30))
+            .build());
         
         // Configure request timeouts
         RequestConfig requestConfig = RequestConfig.custom()
@@ -64,6 +69,7 @@ public class ExotelService {
         
         return HttpClients.custom()
             .disableRedirectHandling().addResponseInterceptorFirst(UpstreamRedirectGuard.apacheInterceptor())
+            .disableAutomaticRetries() // the client's own retry resent POSTs on 503 (double call); executeWithRetry decides
             .setConnectionManager(connectionManager)
             .setDefaultRequestConfig(requestConfig)
             .setKeepAliveStrategy((response, context) -> Timeout.ofSeconds(30)) // Keep-alive for 30 seconds
@@ -641,12 +647,13 @@ public class ExotelService {
     
     // Enhanced HTTP POST with retry mechanism and circuit breaker
     String makeHttpRequest(String url, Map<String, ?> data, AuthData authData) throws Exception {
-        return executeWithRetry(() -> performHttpRequest(url, data, authData, "POST"), 3);
+        // POSTs place calls and send messages: resend only when the request never reached Exotel (see isRetryable).
+        return executeWithRetry(() -> performHttpRequest(url, data, authData, "POST"), 3, "POST");
     }
     
     // Enhanced HTTP GET with retry mechanism
     String makeGetRequest(String url, AuthData authData) throws Exception {
-        return executeWithRetry(() -> performHttpRequest(url, null, authData, "GET"), 3);
+        return executeWithRetry(() -> performHttpRequest(url, null, authData, "GET"), 3, "GET");
     }
     
     // Backward compatibility methods (deprecated)
@@ -663,7 +670,7 @@ public class ExotelService {
     }
     
     // Generic retry mechanism with exponential backoff
-    private String executeWithRetry(HttpOperation operation, int maxAttempts) throws Exception {
+    private String executeWithRetry(HttpOperation operation, int maxAttempts, String method) throws Exception {
         Exception lastException = null;
         
         for (int attempt = 1; attempt <= maxAttempts; attempt++) {
@@ -682,7 +689,7 @@ public class ExotelService {
                 }
                 
                 // Check if error is retryable
-                if (!isRetryableError(e)) {
+                if (!isRetryable(e, method)) {
                     logger.warn("Non-retryable error encountered: {}", e.getMessage());
                     throw e;
                 }
@@ -707,13 +714,33 @@ public class ExotelService {
         throw new RuntimeException("Request failed after " + maxAttempts + " attempts", lastException);
     }
     
-    // Check if error is retryable (network errors, timeouts, 5xx responses)
-    private boolean isRetryableError(Exception e) {
-        String message = e.getMessage().toLowerCase();
-        return message.contains("timeout") || 
-               message.contains("connection") || 
-               message.contains("socket") ||
-               message.contains("5") && message.contains("server error");
+    /**
+     * GET: retry network errors, timeouts and 5xx. POST (creates calls, sends SMS): retry only when the request
+     * certainly never reached Exotel (connection refused, connect timeout, no pooled connection); a reset, read
+     * timeout or 5xx after sending could otherwise place the call or send the message twice.
+     */
+    static boolean isRetryable(Exception e, String method) {
+        if ("POST".equals(method)) {
+            for (Throwable t = e; t != null; t = t.getCause()) {
+                if (t instanceof java.net.ConnectException
+                        || t instanceof org.apache.hc.client5.http.ConnectTimeoutException
+                        || t instanceof org.apache.hc.core5.http.ConnectionRequestTimeoutException) return true;
+            }
+            return false;
+        }
+        String message = String.valueOf(e.getMessage()).toLowerCase(Locale.ROOT); // getMessage() may be null
+        return message.contains("timeout") || message.contains("timed out")
+               || message.contains("connection")
+               || message.contains("socket")
+               || message.startsWith("server error");
+    }
+
+    /** Exotel's error body for a 4xx, short and with long digit runs (phone numbers) masked, for the tool result. */
+    static String errorDetail(String body) {
+        if (body == null || body.isBlank()) return "";
+        String b = body.replaceAll("\\s+", " ").trim();
+        b = b.replaceAll("(?<!\\d)\\d{3,}(\\d{4})(?!\\d)", "****$1"); // 7+ digits: keep the last 4
+        return b.length() > 300 ? b.substring(0, 300) + "…" : b;
     }
     
     // Functional interface for HTTP operations
@@ -787,7 +814,14 @@ public class ExotelService {
                 if (statusCode >= 500) {
                     throw new RuntimeException("Server error: " + errorMessage);
                 } else {
-                    throw new IllegalArgumentException("Client error: " + errorMessage);
+                    // Keep Exotel's reason (e.g. invalid caller ID): without it the user only sees "HTTP 400".
+                    String body = "";
+                    try {
+                        HttpEntity err = response.getEntity();
+                        if (err != null) body = new String(err.getContent().readNBytes(4096), StandardCharsets.UTF_8);
+                    } catch (Exception ignored) { }
+                    String detail = errorDetail(body);
+                    throw new IllegalArgumentException("Client error: " + errorMessage + (detail.isEmpty() ? "" : ": " + detail));
                 }
             }
             
