@@ -14,7 +14,7 @@ const pkg = require('../package.json');
 const { EXIT, CliError, setJson, isJson, out, info, interactive, ask, confirm: confirmKind } = require('../lib/io');
 
 const BOOLEAN_FLAGS = new Set(['quiet', 
-  'json', 'yes', 'y', 'dry-run', 'force', 'project', 'help', 'h', 'version', 'no-verify', 'wait', 'reveal', 'keep-agents',
+  'json', 'yes', 'y', 'dry-run', 'force', 'project', 'help', 'h', 'version', 'no-verify', 'wait', 'reveal', 'keep-agents', 'no-follow',
   'record', 'no-wait', 'no-skills', 'no-mcp', 'show', 'sms', 'amd', 'async-amd', 'no-record', 'key-stdin', 'offline', 'list', 'refresh', 'ai', 'details', 'absorb-dtmf', 'password-stdin', 'api-token-stdin',
 ]);
 

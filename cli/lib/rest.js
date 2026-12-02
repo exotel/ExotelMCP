@@ -146,7 +146,8 @@ async function send(req, { timeoutMs = 30000 } = {}) {
       ? ((r0 && r0.error_data && r0.error_data.code) ?? data.code ?? data.error_code ?? (data.error && data.error.code))
       : undefined;
     if (r0 && r0.error_data) result.message = [r0.error_data.message, r0.error_data.description].filter((x, i, a) => x && a.indexOf(x) === i).join(': ');
-    if (code !== undefined && TRUNK_ERRORS[code]) result.hint = TRUNK_ERRORS[code];
+    if (code === 1000 && /\/(legs|bridges)(\/|$)/.test(String(req.url))) result.hint = 'Not found: check the leg or bridge SID (they are kept for a limited time; a new leg shows up after about a second).';
+    else if (code !== undefined && TRUNK_ERRORS[code]) result.hint = TRUNK_ERRORS[code];
     else if (res.status === 401 || res.status === 403) result.hint = 'Credentials rejected or this API is not enabled on the account. Check `exotel whoami` and the region; ask Exotel support to enable the product if needed.';
     else if (res.status === 429) result.hint = 'Rate limited. Wait and retry.';
     if (code !== undefined) result.code = code;

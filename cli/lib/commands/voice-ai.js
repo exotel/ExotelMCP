@@ -17,8 +17,11 @@ const VOICE_AI_USAGE = `Put a voice bot on a phone call. Three ways, all over WS
      exotel voice-ai setup --stream-url wss://… | --platform elevenlabs|bolna     prints the WSS URL and the exact steps
      exotel voice-ai connect --to <E.164> --app-id <app_id of the flow YOU created>
   3. Legs API + ExoML <StartStream> (no flow; needs an LP-enabled API key/token + LP number from Exotel support):
-     exotel voice-ai connect --via legs --exophone <LP number> --to <E.164> --stream-url wss://… --events https://<public>/events --listen <port> [--greeting "Please hold"]
-     (--listen runs the event receiver: on leg_answered it sends <StartStream>; expose <port> at the --events URL.
+     exotel voice-ai connect --via legs --exophone <LP number> --to <E.164> --stream-url wss://… --events https://…
+       --events https://<your public endpoint>   (required by the Legs API; it only has to answer 2xx;
+       starter: exotel events scaffold, without BOT_WSS it only acknowledges). The CLI follows the leg and sends
+       <StartStream> on leg_answered; --no-follow if your endpoint sends it itself (the scaffold with BOT_WSS set). Exotel VoiceBot: --bot-id <id> instead of --stream-url.
+      --listen <port> to let the CLI answer at your endpoint (StartStream within ~0.5 s of the answer);
       --ws-proxy <bot port> serves the bot's WebSocket through the same port, so one tunnel covers both.)
      Inbound, no flow: exotel voice-ai inbound --number <LP DID> --stream-url wss://… --events https://<public>/events --listen <port> [--ws-proxy <bot port>]
 
@@ -103,23 +106,24 @@ async function voiceAiViaLegs(flags) {
   const a = auth();
   const to = need(flags, 'to', /^\+?\d{6,15}$/, 'E.164');
   const exophone = need(flags, 'exophone', /^\+?\d{6,15}$/, 'your LP number (from Exotel support)');
-  const url = need(flags, 'stream-url', /^wss:\/\/\S{1,594}$/, 'bot wss:// URL');
-  const events = need(flags, 'events', /^https:\/\/\S+$/, 'public HTTPS URL of your event endpoint');
+  const url = flags.bot !== undefined ? await botStreamUrl(a, flags) : need(flags, 'stream-url', /^wss:\/\/\S{1,594}$/, 'bot wss:// URL, or --bot-id <Exotel VoiceBot id>');
   const port = flags.listen !== undefined ? Number(need(flags, 'listen', /^\d{2,5}$/, 'local port behind the --events URL')) : null;
-  const greeting = flags.greeting && flags.greeting !== true ? String(flags.greeting) : '';
+  // The Legs API requires an event endpoint, and it is always the user's own (Exotel hosts none for them). Without
+  // --listen the CLI follows the leg through its event history (GET /legs/{sid}/external_events) and starts the bot,
+  // unless --no-follow says the user's endpoint does that itself.
+  const events = need(flags, 'events', /^https:\/\/\S+$/, 'public HTTPS URL of your event endpoint (required by the Legs API; starter: exotel events scaffold)');
+  const poll = !port && !flags['no-follow'];
   const P = '/v2/accounts/{sid}/legs';
+  // StartStream straight after the answer, no greeting: the bot speaks first and nothing delays it.
   const streamXml = `<Flow><StartStream streamType="bidirectional" streamUrl="${xa(url)}"/></Flow>`;
-  const sayXml = greeting ? `<Flow><Say>${xt(greeting)}</Say></Flow>` : null;
   const create = { method: 'POST', host: 'cpaas', path: P, json: { contact_uri: to, exophone, leg_event_endpoint: events, network_type: 'pstn', custom_param: opt(flags, 'custom-field') || 'exotel-cli', timeout: 40,
     ...(flags.dc && flags.dc !== true ? { requested_dc_code: String(flags.dc) } : {}), ...(flags.nso && flags.nso !== true ? { requested_nso_code: String(flags.nso) } : {}) } };
   const plan = [
     { when: 'now', request: rest.preview(rest.buildRequest(a, create)) },
-    ...(sayXml ? [{ when: 'on leg_answered', request: { method: 'POST', url: `…${P}/<leg_sid>/actions`, body: { exoml: sayXml } } }] : []),
     { when: 'on leg_answered', request: { method: 'POST', url: `…${P}/<leg_sid>/actions`, body: { exoml: streamXml } } },
-    ...(sayXml ? [{ when: 'on stream_started', request: { method: 'POST', url: `…${P}/<leg_sid>/actions`, body: { exoml: '<Flow><StopSay/></Flow>' } } }] : []),
   ];
   if (flags['dry-run']) return out({ dryRun: true, kind: 'spend', listen: port, steps: plan });
-  await confirm('spend', `Call ${to} from ${exophone} (Legs API) and stream it to ${url}`, flags);
+  await confirm('spend', `Call ${to} from ${exophone} (Legs API) and stream it to ${url.replace(/\?.*$/, '?…')}`, flags);
 
   const data = envelope;
   // Approved by the confirmation above: the call and the actions the CLI sends on its events.
@@ -129,7 +133,6 @@ async function voiceAiViaLegs(flags) {
   let finish;
   const finished = new Promise((r) => { finish = r; });
   let legSid = null;
-  let sayDone = false;
   if (port) {
     const ev = require('../events');
     server = await ev.listen({
@@ -141,12 +144,8 @@ async function voiceAiViaLegs(flags) {
         timeline.push({ at: rec.received_at, event: e.event_name, state: d.state, error: e.event_data && e.event_data.error });
         info(`  ${rec.received_at.slice(11, 23)} ${e.event_name}`);
         if (e.event_name === 'leg_answered' && !rec.duplicate) {
-          if (sayXml) timeline.push(actRow('Say', await act(legSid, sayXml, 'greeting')));
           timeline.push(actRow('StartStream', await act(legSid, streamXml, 'start-stream')));
         }
-        if (e.event_name === 'say_completed') sayDone = true;
-        // Stop the greeting only if it is still playing (StopSay after say_completed returns invalid_request).
-        if (e.event_name === 'stream_started' && sayXml && !sayDone && !rec.duplicate) timeline.push(actRow('StopSay', await act(legSid, '<Flow><StopSay/></Flow>', 'stop-greeting')));
         if (/^(leg_terminated|leg_failed_to_create)$/.test(e.event_name)) finish();
       },
     });
@@ -158,9 +157,10 @@ async function voiceAiViaLegs(flags) {
     if (server) server.close();
     throw new CliError(`Create leg failed (HTTP ${c.status}${c.code ? `, code ${c.code}` : ''}). ${c.status === 401 ? 'This API key has no Legs (LP) access. Get an LP-enabled API key + token and an LP number from Exotel support (an account can have several keys; only some have Legs).' : (c.hint || c.message || '')}`, EXIT.ERROR, { data: c.data });
   }
+  if (poll) return followByPolling(a, legSid, { act, streamXml, flags });
   if (!server) {
-    return out({ ok: true, leg: legSid, next: 'Your event endpoint must send these ExoML actions to POST /legs/<leg_sid>/actions', onAnswered: [sayXml, streamXml].filter(Boolean) },
-      `Leg ${legSid} created. Your event endpoint (${events}) must, on leg_answered, POST to /legs/${legSid}/actions:\n${[sayXml, streamXml].filter(Boolean).join('\n')}\n(or rerun with --listen <port> to let the CLI do it)`);
+    return out({ ok: true, leg: legSid, next: 'Your event endpoint must send these ExoML actions to POST /legs/<leg_sid>/actions', onAnswered: [streamXml] },
+      `Leg ${legSid} created. Your event endpoint (${events}) must, on leg_answered, POST to /legs/${legSid}/actions:\n${streamXml}\n(or rerun with --listen <port> to let the CLI do it)`);
   }
   info(`Leg ${legSid} created; waiting for events…`);
   let timer;
@@ -172,6 +172,142 @@ async function voiceAiViaLegs(flags) {
   if (!streamed) process.exitCode = EXIT.ERROR;
 }
 
+/** An Exotel VoiceBot's wss:// URL (its dp-endpoint), so ExoML StartStream can put it on a call. */
+async function botStreamUrl(a, flags) {
+  const id = rest.seg(flags.bot, 'bot-id');
+  if (flags['dry-run']) return `wss://<stream URL of bot ${id}>`;
+  const r = await rest.send(rest.buildRequest(a, { host: 'voicebot', path: `/v1/accounts/{sid}/bots/${id}/dp-endpoint` }));
+  const url = (JSON.stringify(r.data || '').match(/wss:\/\/[^"\\]+/) || [])[0];
+  if (!r.ok || !url) throw new CliError(`Could not get the stream URL of bot ${flags.bot} (HTTP ${r.status}). Check the bot ID: exotel voicebot list`, EXIT.ERROR);
+  return url;
+}
+
+const ENDED = /^(leg_terminated|leg_failed_to_create|leg_failed|leg_disconnected|leg_completed)$/;
+// Event-history polling: about 60 reads a minute at most, inside Exotel's default 100/min account limit.
+const POLL_MS = 1000;
+const MAX_BACKOFF_MS = 8000;
+
+/** Outbound, CLI-driven: watch the leg's event history and act on leg_answered (the history lags the pushed event). */
+async function followByPolling(a, legSid, { act, streamXml, flags, send = (req) => rest.send(req), sleep = (ms) => new Promise((res) => setTimeout(res, ms)), pollMs = POLL_MS, windowMs = 12000, graceMs = 5000 }) {
+  const P = `/v2/accounts/{sid}/legs/${legSid}/external_events`;
+  const seen = new Map();
+  const timeline = [];
+  // --wait-timeout bounds the wait for the answer; once StartStream is sent the stream window always runs to its end,
+  // so a short --wait-timeout never hangs up a bot that is still connecting.
+  let deadline = Date.now() + Number(flags['wait-timeout'] || 75) * 1000;
+  let streamBy = Infinity;
+  let sent = false;
+  let startStreamAt = null;
+  let error = null;
+  let startStreamError = null;
+  let wait = pollMs;
+  let lastGoodRead = 0; // when an event-history read last succeeded
+  info(`Leg ${legSid} created; following its event history…`);
+  try {
+  while (Date.now() < deadline && Date.now() < streamBy) {
+    const r = await send(rest.buildRequest(a, { host: 'cpaas', path: P }));
+    if (r.status === 429 || r.status >= 500) {
+      // Throttled or a passing server error: wait longer each time and keep following the call.
+      wait = Math.min(Math.max(wait, 250) * 2, MAX_BACKOFF_MS);
+      info(`  (HTTP ${r.status} reading events; retrying in ${Math.round(wait / 1000)} s)`);
+      await sleep(wait);
+      continue;
+    }
+    if (!r.ok && r.status !== 404) {
+      // 404 is expected for about a second after the dial; 401, 403 and other errors will not fix themselves.
+      error = `Reading the call's events failed: HTTP ${r.status} ${apiMessage(r)}`.trim();
+      break;
+    }
+    wait = pollMs;
+    if (r.ok) lastGoodRead = Date.now();
+    const list = (r.ok && r.data && r.data.response && r.data.response.data && r.data.response.data.external_events) || [];
+    for (const e of list) {
+      const name = e.event_info && e.event_info.event_name;
+      if (!name || seen.has(name)) continue;
+      seen.set(name, e.date_created);
+      timeline.push({ at: e.date_created, event: name });
+      info(`  ${String(e.date_created).slice(11, 23)} ${name}`);
+    }
+    if (seen.has('leg_answered') && !sent) {
+      sent = true;
+      // StartStream first: a Say sent before it delayed the bot by about 2 s on live calls.
+      // The caller is already listening: retry throttling and passing server errors, like the polling does.
+      let s = await act(legSid, streamXml, 'start-stream');
+      for (let i = 1; i < 3 && (s.status === 429 || s.status >= 500); i++) {
+        timeline.push(actRow('StartStream', s));
+        await sleep(250 * 2 ** (i - 1));
+        s = await act(legSid, streamXml, 'start-stream');
+      }
+      timeline.push(actRow('StartStream', s));
+      if (s.ok) {
+        const created = s.data && s.data.response && s.data.response.data && s.data.response.data.created_at;
+        startStreamAt = created ? Date.parse(String(created).replace(/^(\S+) (\S+) \+0000 UTC$/, '$1T$2Z')) : null;
+        streamBy = Date.now() + windowMs;
+      } else {
+        // Your endpoint may have started the stream already (scaffold with BOT_WSS set): Exotel then refuses a second
+        // StartStream. Watch a few more seconds for stream_started before calling the call a failure.
+        startStreamError = `StartStream failed: HTTP ${s.status} ${apiMessage(s)}`.trim();
+        streamBy = Date.now() + graceMs;
+      }
+      deadline = Math.max(deadline, streamBy);
+    }
+    if (seen.has('stream_started') || [...seen.keys()].some((n) => ENDED.test(n))) break;
+    await sleep(pollMs);
+  }
+  } catch (e) {
+    // The call was placed: keep the leg SID so it can be checked or hung up.
+    error = `Lost contact with the Legs API while following the call (${e.message}); it may still be live`;
+  }
+  const streamed = seen.has('stream_started');
+  const answered = seen.has('leg_answered') ? Date.parse(seen.get('leg_answered')) : null;
+  const ended = [...seen.keys()].some((n) => ENDED.test(n));
+  let note = null;
+  if (startStreamError && streamed) note = 'Your event endpoint had already started the bot, so Exotel refused the CLI\'s StartStream. Pass --no-follow next time.';
+  else if (startStreamError && !error) error = startStreamError;
+  // Answered but the bot is known not to be on it (StartStream refused, or its stream window passed without
+  // stream_started): end the call rather than leave the caller in silence on a billed call. Not after an unknown
+  // state (lost contact).
+  const windowPassed = Date.now() >= streamBy;
+  // The window only proves the bot is missing if the history was read near its end; if reads kept failing (429/5xx),
+  // stream_started may be there unseen, so the state is unknown.
+  if (windowPassed && sent && !startStreamError && !streamed && !ended && !error && lastGoodRead < streamBy - windowMs / 4)
+    error = 'Could not read the call\'s events at the end of the stream window; the bot may be on the call';
+  let hungUp = false;
+  if (answered && !streamed && !ended && (startStreamError || (windowPassed && !error))) {
+    try {
+      const h = await act(legSid, '<Flow><Hangup/></Flow>', 'bot-not-connected');
+      hungUp = !!h.ok;
+      timeline.push(actRow('Hangup', h));
+    } catch (e) {
+      timeline.push({ action: 'Hangup', status: `failed (${e.message})` });
+    }
+  }
+  const ms = streamed && answered ? Date.parse(seen.get('stream_started')) - answered : null;
+  const toStart = answered && startStreamAt && !Number.isNaN(startStreamAt) ? startStreamAt - answered : null;
+  const result = { ok: streamed, leg: legSid, answered: !!answered, botConnected: streamed, answerToStartStreamMs: toStart, answerToBotMs: ms, timeline };
+  if (error) result.error = error;
+  if (note) result.note = note;
+  if (hungUp) result.hungUp = true;
+  out(result,
+    () => `${streamed ? '✔ Bot connected' : error ? `✘ ${error}` : answered ? '✘ Answered, but the bot did not connect' : '✘ Not answered'} (leg ${legSid}`
+      + `${toStart !== null ? `; StartStream ${toStart} ms after answer` : ''}${ms !== null ? `; bot on ${ms} ms after answer` : ''})\n`
+      + timeline.map((t) => (t.action ? `    → ${t.action} ${t.status}` : `  ${String(t.at).slice(11, 23)} ${t.event}`)).join('\n')
+      + (note ? `\n  ${note}` : '')
+      + (hungUp ? '\n  The bot did not connect, so the call was hung up (no dead air). Check the bot URL.'
+        : `\n  Follow it: exotel leg get --leg-sid ${legSid}   End it: exotel leg hangup --leg-sid ${legSid}`));
+  if (toStart !== null && toStart > 700) info('Note: the event history shows leg_answered 1-5 s late. '
+    + 'For StartStream within 700 ms of the answer let the CLI answer at your endpoint: --events https://<public>/ --listen <port>.');
+  if (!streamed) process.exitCode = EXIT.ERROR;
+  return result;
+}
+
+/** The API's own error message, if the reply has one. */
+function apiMessage(r) {
+  const d = r && r.data;
+  const m = d && ((d.response && d.response.error_data && (d.response.error_data.message || d.response.error_data.description)) || d.message);
+  return m ? `(${m})` : '';
+}
+
 async function voiceAiInbound(flags) {
   // Inbound without a flow: Exotel support attaches the DID to the event endpoint (no public API); the CLI answers
   // each call and streams it to the bot.
@@ -180,7 +316,6 @@ async function voiceAiInbound(flags) {
   const url = need(flags, 'stream-url', /^wss:\/\/\S{1,594}$/, 'bot wss:// URL');
   const events = need(flags, 'events', /^https:\/\/\S+$/, 'public HTTPS URL of the event endpoint');
   const port = Number(need(flags, 'listen', /^\d{2,5}$/, 'local port behind the --events URL'));
-  const greeting = flags.greeting && flags.greeting !== true ? String(flags.greeting) : '';
   const setup = require('./legs').inboundSteps(number, events);
   if (flags['dry-run']) return out({ dryRun: true, setup, onLegIncoming: '<Flow><Answer/></Flow>', onLegAnswered: `<Flow><StartStream streamType="bidirectional" streamUrl="${xa(url)}"/></Flow>` });
   info(`${setup[0]}\n${setup[1]}\n${setup[2]}`);
@@ -198,7 +333,6 @@ async function voiceAiInbound(flags) {
       if (e.event_name === 'leg_incoming') info(`    → Answer ${(await act(leg, '<Flow><Answer/></Flow>', 'answer')).status}`);
       if (e.event_name === 'leg_answered' && !handled.has(leg)) {
         handled.add(leg);
-        if (greeting) info(`    → Say ${(await act(leg, `<Flow><Say>${xt(greeting)}</Say></Flow>`, 'greeting')).status}`);
         info(`    → StartStream ${(await act(leg, `<Flow><StartStream streamType="bidirectional" streamUrl="${xa(url)}"/></Flow>`, 'start-stream')).status}`);
       }
     },
@@ -289,4 +423,4 @@ async function voiceAi(sub, flags) {
   return res;
 }
 
-module.exports = { voiceAi, VOICE_AI_USAGE, legActor };
+module.exports = { voiceAi, VOICE_AI_USAGE, followByPolling, POLL_MS, legActor };
