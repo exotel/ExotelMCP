@@ -10,7 +10,7 @@ class ToolsetsTest {
 
     @Test
     void noToolsetsMeansEveryTool() {
-        assertTrue(StreamableHttpConfig.inToolsets("exotel_cqa_list_profiles", Set.of()));
+        assertTrue(StreamableHttpConfig.inToolsets("exotel_cqa_list_quality_profiles", Set.of()));
     }
 
     @Test
@@ -20,7 +20,7 @@ class ToolsetsTest {
         assertTrue(StreamableHttpConfig.inToolsets("exotel_voicebot_place_call", sets));
         assertTrue(StreamableHttpConfig.inToolsets("exotel_connect_voice_ai", sets));
         assertTrue(StreamableHttpConfig.inToolsets("exotel_setup_guide", sets));
-        assertFalse(StreamableHttpConfig.inToolsets("exotel_cqa_list_profiles", sets));
+        assertFalse(StreamableHttpConfig.inToolsets("exotel_cqa_list_quality_profiles", sets));
         assertFalse(StreamableHttpConfig.inToolsets("exotel_aiassist_list_assistants", sets));
         assertFalse(StreamableHttpConfig.inToolsets("exotel_tools_server_table_list", sets));
         assertTrue(StreamableHttpConfig.inToolsets("exotel_tools_server_table_list", StreamableHttpConfig.parseToolsets("toolserver")));
