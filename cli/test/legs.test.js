@@ -190,6 +190,21 @@ test('legs follow: stream_started showing up late in the history (inside the lag
   assert.deepStrictEqual(acts, ['StartStream']);
 });
 
+test('legs follow: stream_stopped without stream_started hangs up at once (live 3 Dec: leg stayed up in silence)', async () => {
+  const t0 = Date.now();
+  const { r, acts } = await followActs([{ ok: true, status: 202 }], (ok) => (ok ? events('leg_answered', 'stream_initiated', 'stream_stopped') : events('leg_answered')));
+  assert.deepStrictEqual(acts, ['StartStream', 'Hangup']);
+  assert.strictEqual(r.hungUp, true);
+  assert.ok(Date.now() - t0 < 2000, 'did not wait for the stream window');
+});
+
+test('voice-ai --via legs refuses a short --bot-id before anything is sent', () => {
+  const run = sandbox();
+  const r = run(['voice-ai', 'connect', '--via', 'legs', '--to', '+919999999999', '--exophone', '02048566332', '--bot-id', '1333a954', '--events', 'https://me.example/ev', '--dry-run']);
+  assert.strictEqual(r.status, 2, r.stderr + r.stdout);
+  assert.match(r.stderr + r.stdout, /full ID/);
+});
+
 test('legs follow: a lost connection after the answer does not hang up (the bot may be on the call)', async () => {
   let n = 0;
   const acts = [];

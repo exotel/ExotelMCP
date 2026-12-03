@@ -146,6 +146,11 @@ async function voiceAiViaLegs(flags) {
         if (e.event_name === 'leg_answered' && !rec.duplicate) {
           await startStream(act, legSid, streamXml, timeline, (ms) => new Promise((res) => setTimeout(res, ms)));
         }
+        if (e.event_name === 'stream_stopped' && !rec.duplicate && !timeline.some((t) => t.event === 'stream_started')
+          && !timeline.some((t) => /^(leg_terminated|leg_failed_to_create)$/.test(t.event))) {
+          // The bot never came on (unreachable, refused the WebSocket) and the caller is in silence: end the call.
+          timeline.push(actRow('Hangup', await act(legSid, '<Flow><Hangup/></Flow>', 'bot-not-connected')));
+        }
         if (/^(leg_terminated|leg_failed_to_create)$/.test(e.event_name)) finish();
       },
     });
@@ -179,6 +184,7 @@ async function voiceAiViaLegs(flags) {
 /** An Exotel VoiceBot's wss:// URL (its dp-endpoint), so ExoML StartStream can put it on a call. */
 async function botStreamUrl(a, flags) {
   const id = rest.seg(flags.bot, 'bot-id');
+  if (!BOT_ID.test(id)) throw new CliError(`--bot-id must be the bot's full ID (a UUID like 1333a954-b9d4-4458-b77b-a1ab91bf719b). See: exotel voicebot list`, EXIT.USAGE);
   if (flags['dry-run']) return `wss://<stream URL of bot ${id}>`;
   const r = await rest.send(rest.buildRequest(a, { host: 'voicebot', path: `/v1/accounts/{sid}/bots/${id}/dp-endpoint` }));
   const url = (JSON.stringify(r.data || '').match(/wss:\/\/[^"\\]+/) || [])[0];
@@ -190,6 +196,7 @@ const ENDED = /^(leg_terminated|leg_failed_to_create|leg_failed|leg_disconnected
 // Event-history polling: about 60 reads a minute at most, inside Exotel's default 100/min account limit.
 const POLL_MS = 1000;
 const MAX_BACKOFF_MS = 8000;
+const BOT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 // After StartStream the bot has this long to connect, and the history shows events up to HISTORY_LAG_MS late.
 const STREAM_WINDOW_MS = 12000;
 const HISTORY_LAG_MS = 5000;
@@ -265,7 +272,8 @@ async function followByPolling(a, legSid, { act, streamXml, flags, send = (req) 
       giveUpAt = confirmBy + windowMs / 2;
       deadline = Math.max(deadline, giveUpAt);
     }
-    if (seen.has('stream_started') || [...seen.keys()].some((n) => ENDED.test(n))) break;
+    // stream_stopped without stream_started: Exotel gave up on the bot (unreachable, refused the WebSocket).
+    if (seen.has('stream_started') || seen.has('stream_stopped') || [...seen.keys()].some((n) => ENDED.test(n))) break;
     await sleep(pollMs);
   }
   } catch (e) {
@@ -278,7 +286,8 @@ async function followByPolling(a, legSid, { act, streamXml, flags, send = (req) 
   let note = null;
   if (startStreamError && streamed) note = 'Your event endpoint had already started the bot, so Exotel refused the CLI\'s StartStream. Pass --no-follow next time.';
   // Absence is proven only by a successful history read after the stream window plus the history's lag.
-  const confirmedAbsent = sent && !streamed && lastGoodRead >= confirmBy;
+  // Or by stream_stopped with no stream_started: Exotel itself reports the bot never came on.
+  const confirmedAbsent = sent && !streamed && (lastGoodRead >= confirmBy || seen.has('stream_stopped'));
   if (sent && !streamed && !ended && !confirmedAbsent && !error)
     error = 'Could not read the call\'s events after the stream window; the bot may be on the call';
   const unknown = !!error;
