@@ -190,12 +190,27 @@ test('legs follow: stream_started showing up late in the history (inside the lag
   assert.deepStrictEqual(acts, ['StartStream']);
 });
 
-test('legs follow: stream_stopped without stream_started hangs up at once (live 3 Dec: leg stayed up in silence)', async () => {
+const streamEv = (...items) => ({ ok: true, status: 200, data: { response: { data: { external_events: [{ event_info: { event_name: 'leg_answered' }, date_created: '2026-11-11T05:04:20Z' },
+  ...items.map((x) => { const [n, sid] = x.split('@'); return { event_info: { event_name: n, action_sid: sid }, date_created: '2026-11-11T05:04:29Z' }; })] } } } });
+const accepted = { ok: true, status: 202, data: { response: { data: { action_sid: 'ACT1' } } } };
+
+test('legs follow: our stream stopping without stream_started hangs up at once (live 3 Dec: leg stayed up in silence)', async () => {
   const t0 = Date.now();
-  const { r, acts } = await followActs([{ ok: true, status: 202 }], (ok) => (ok ? events('leg_answered', 'stream_initiated', 'stream_stopped') : events('leg_answered')));
+  const { r, acts } = await followActs([accepted], (ok) => (ok ? streamEv('stream_initiated@ACT1', 'stream_stopped@ACT1') : events('leg_answered')));
   assert.deepStrictEqual(acts, ['StartStream', 'Hangup']);
   assert.strictEqual(r.hungUp, true);
   assert.ok(Date.now() - t0 < 2000, 'did not wait for the stream window');
+});
+
+test('legs follow: another stream stopping is not proof our bot is off', async () => {
+  let at = 0;
+  const { r, acts } = await followActs([accepted], (ok) => {
+    if (!ok) return events('leg_answered');
+    if (!at) at = Date.now();
+    return Date.now() - at > 150 ? streamEv('stream_stopped@OTHER', 'stream_started@ACT1') : streamEv('stream_stopped@OTHER');
+  }, 5, { windowMs: 1000, lagMs: 0 });
+  assert.strictEqual(r.botConnected, true, JSON.stringify(r));
+  assert.deepStrictEqual(acts, ['StartStream'], 'no hangup on a stream that is not ours');
 });
 
 test('voice-ai --via legs refuses a short --bot-id before anything is sent', () => {

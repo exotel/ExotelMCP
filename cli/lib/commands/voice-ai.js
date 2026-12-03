@@ -133,6 +133,7 @@ async function voiceAiViaLegs(flags) {
   let finish;
   const finished = new Promise((r) => { finish = r; });
   let legSid = null;
+  let listenStream = null; // action_sid of the CLI's StartStream in --listen mode
   if (port) {
     const ev = require('../events');
     server = await ev.listen({
@@ -144,9 +145,11 @@ async function voiceAiViaLegs(flags) {
         timeline.push({ at: rec.received_at, event: e.event_name, state: d.state, error: e.event_data && e.event_data.error });
         info(`  ${rec.received_at.slice(11, 23)} ${e.event_name}`);
         if (e.event_name === 'leg_answered' && !rec.duplicate) {
-          await startStream(act, legSid, streamXml, timeline, (ms) => new Promise((res) => setTimeout(res, ms)));
+          const s = await startStream(act, legSid, streamXml, timeline, (ms) => new Promise((res) => setTimeout(res, ms)));
+          listenStream = (s.ok && s.data && s.data.response && s.data.response.data && s.data.response.data.action_sid) || null;
         }
-        if (e.event_name === 'stream_stopped' && !rec.duplicate && !timeline.some((t) => t.event === 'stream_started')
+        if (e.event_name === 'stream_stopped' && !rec.duplicate && listenStream && e.action_sid === listenStream
+          && !timeline.some((t) => t.event === 'stream_started')
           && !timeline.some((t) => /^(leg_terminated|leg_failed_to_create)$/.test(t.event))) {
           // The bot never came on (unreachable, refused the WebSocket) and the caller is in silence: end the call.
           timeline.push(actRow('Hangup', await act(legSid, '<Flow><Hangup/></Flow>', 'bot-not-connected')));
@@ -229,6 +232,8 @@ async function followByPolling(a, legSid, { act, streamXml, flags, send = (req) 
   let startStreamError = null;
   let wait = pollMs;
   let lastGoodRead = 0; // when an event-history read last succeeded
+  let ourStream = null; // action_sid of our accepted StartStream: stream events carry it
+  let ourStreamStopped = false;
   info(`Leg ${legSid} created; following its event history…`);
   try {
   while (Date.now() < deadline && lastGoodRead < confirmBy && Date.now() < giveUpAt) {
@@ -250,6 +255,9 @@ async function followByPolling(a, legSid, { act, streamXml, flags, send = (req) 
     const list = (r.ok && r.data && r.data.response && r.data.response.data && r.data.response.data.external_events) || [];
     for (const e of list) {
       const name = e.event_info && e.event_info.event_name;
+      // Only a stream_stopped for OUR StartStream proves our bot is off: the leg can carry other streams (e.g. one your
+      // event endpoint started), so match the action_sid Exotel echoes on stream events.
+      if (name === 'stream_stopped' && ourStream && e.event_info.action_sid === ourStream) ourStreamStopped = true;
       if (!name || seen.has(name)) continue;
       seen.set(name, e.date_created);
       timeline.push({ at: e.date_created, event: name });
@@ -261,6 +269,7 @@ async function followByPolling(a, legSid, { act, streamXml, flags, send = (req) 
       // The caller is already listening: retry throttling and passing server errors, like the polling does.
       const s = await startStream(act, legSid, streamXml, timeline, sleep);
       if (s.ok) {
+        ourStream = (s.data && s.data.response && s.data.response.data && s.data.response.data.action_sid) || null;
         const created = s.data && s.data.response && s.data.response.data && s.data.response.data.created_at;
         startStreamAt = created ? Date.parse(String(created).replace(/^(\S+) (\S+) \+0000 UTC$/, '$1T$2Z')) : null;
       } else {
@@ -273,7 +282,7 @@ async function followByPolling(a, legSid, { act, streamXml, flags, send = (req) 
       deadline = Math.max(deadline, giveUpAt);
     }
     // stream_stopped without stream_started: Exotel gave up on the bot (unreachable, refused the WebSocket).
-    if (seen.has('stream_started') || seen.has('stream_stopped') || [...seen.keys()].some((n) => ENDED.test(n))) break;
+    if (seen.has('stream_started') || ourStreamStopped || [...seen.keys()].some((n) => ENDED.test(n))) break;
     await sleep(pollMs);
   }
   } catch (e) {
@@ -286,8 +295,8 @@ async function followByPolling(a, legSid, { act, streamXml, flags, send = (req) 
   let note = null;
   if (startStreamError && streamed) note = 'Your event endpoint had already started the bot, so Exotel refused the CLI\'s StartStream. Pass --no-follow next time.';
   // Absence is proven only by a successful history read after the stream window plus the history's lag.
-  // Or by stream_stopped with no stream_started: Exotel itself reports the bot never came on.
-  const confirmedAbsent = sent && !streamed && (lastGoodRead >= confirmBy || seen.has('stream_stopped'));
+  // Or by Exotel stopping our own stream (matched by action_sid) with no stream_started: the bot never came on.
+  const confirmedAbsent = sent && !streamed && (lastGoodRead >= confirmBy || ourStreamStopped);
   if (sent && !streamed && !ended && !confirmedAbsent && !error)
     error = 'Could not read the call\'s events after the stream window; the bot may be on the call';
   const unknown = !!error;
