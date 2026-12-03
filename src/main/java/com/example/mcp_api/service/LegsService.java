@@ -69,8 +69,10 @@ public class LegsService {
     /** Per-request timeout. No request starts unless it can finish inside the budget, so the worst case is the budget plus
      *  StartStream (first try is always sent once answered) plus one hangup: 40 + 5 + 5 = 50 s. */
     static final long REQUEST_MS = 5_000;
-    /** After Exotel accepts StartStream, stream_started must appear within this window, or the bot is known not to have connected. */
+    /** After StartStream, the bot has this long to connect (stream_started)... */
     static final long STREAM_WINDOW_MS = 12_000;
+    /** ...and the event history shows events up to this late, so absence is only proven by a successful read this long after the window. */
+    static final long HISTORY_LAG_MS = 5_000;
     /** call_bot rings at most this long, so the leg is answered or gone well before the tool returns (ring + 5 s history lag < budget). */
     static final int MAX_CALL_BOT_RING_SEC = 25;
 
@@ -105,7 +107,7 @@ public class LegsService {
             int ring = clamp(ringTimeoutSec, 10, MAX_CALL_BOT_RING_SEC, 20);
             body.put("ring_timeout", ring);
             logger.info("Legs bot call: account={}, to={}, from={}, bot={}", c.accountSid(), mask(to), mask(exophone), botId != null ? botId : "custom");
-            ObjectNode out = runBotCall(api(c), body, streamXml(url), MAX_CALL_BOT_MS, POLL_MS, STREAM_WINDOW_MS, REQUEST_MS);
+            ObjectNode out = runBotCall(api(c), body, streamXml(url), MAX_CALL_BOT_MS, POLL_MS, STREAM_WINDOW_MS, REQUEST_MS, HISTORY_LAG_MS);
             logger.info("Legs bot call done: account={}, legSid={}, answered={}, botConnected={}, hungUp={}, error={}", c.accountSid(),
                 out.path("legSid").asText("-"), out.path("answered").asBoolean(), out.path("botConnected").asBoolean(),
                 out.path("hungUp").asBoolean(), out.path("error").asText("-"));
@@ -288,6 +290,11 @@ public class LegsService {
 
     /** Dial, wait for leg_answered, send StartStream at once (no greeting: the bot speaks first), wait for stream_started. */
     ObjectNode runBotCall(Api api, ObjectNode createBody, String streamXml, long budgetMs, long pollMs, long streamWindowMs, long requestMs) throws Exception {
+        return runBotCall(api, createBody, streamXml, budgetMs, pollMs, streamWindowMs, requestMs, 0);
+    }
+
+    ObjectNode runBotCall(Api api, ObjectNode createBody, String streamXml, long budgetMs, long pollMs, long streamWindowMs, long requestMs,
+                          long historyLagMs) throws Exception {
         long start = System.currentTimeMillis();
         long end = start + budgetMs;
         ObjectNode out = om.createObjectNode();
@@ -307,14 +314,15 @@ public class LegsService {
         Instant streamAt = null;
         boolean sent = false;
         Instant startStreamAt = null;
-        long streamDeadline = Long.MAX_VALUE;
+        long confirmBy = Long.MAX_VALUE; // a successful history read at or after this time without stream_started proves the bot is not on
+        long giveUpAt = Long.MAX_VALUE;  // stop waiting for such a read (history reads keep failing): state unknown
+        String startStreamError = null; // StartStream not accepted: the bot may still be on (endpoint already started it, or a 5xx applied anyway)
         long wait = pollMs;
         boolean historySeen = false;
-        boolean startStreamFailed = false;
         long lastGoodRead = 0; // when an event-history read last succeeded
         try {
         // A request starts only if it can finish (requestMs) inside the budget.
-        while (System.currentTimeMillis() + requestMs <= end && System.currentTimeMillis() < streamDeadline) {
+        while (System.currentTimeMillis() + requestMs <= end && lastGoodRead < confirmBy && System.currentTimeMillis() < giveUpAt) {
             Resp ev = api.call("GET", "/legs/" + leg + "/external_events", null);
             if (ev.status() == 429 || ev.status() >= 500) {
                 // Throttled or a passing server error: wait longer each time, keep the call.
@@ -354,12 +362,11 @@ public class LegsService {
                 }
                 timeline.addObject().put("action", "StartStream " + status(s));
                 startStreamAt = exotelTime(data(s).path("created_at").asText(""));
-                if (!s.ok()) {
-                    out.put("error", failure("StartStream", s));
-                    startStreamFailed = true;
-                    break;
-                }
-                streamDeadline = System.currentTimeMillis() + streamWindowMs;
+                // Not accepted does not mean the bot is off: the user's event endpoint may have started it already (Exotel then
+                // refuses a second StartStream), and a 5xx may have been applied. Watch the history either way.
+                if (!s.ok()) startStreamError = failure("StartStream", s);
+                confirmBy = System.currentTimeMillis() + streamWindowMs + historyLagMs;
+                giveUpAt = confirmBy + streamWindowMs / 2;
             }
             if (seen.contains("stream_started") || ENDED.stream().anyMatch(seen::contains)) break;
             if (pollMs > 0) Thread.sleep(pollMs);
@@ -378,17 +385,22 @@ public class LegsService {
         boolean ended = ENDED.stream().anyMatch(seen::contains);
         out.put("answered", answered);
         out.put("botConnected", streaming);
-        boolean windowPassed = System.currentTimeMillis() >= streamDeadline;
-        // The window only proves the bot is missing if the history was read near its end; if reads kept failing
-        // (429/5xx), stream_started may be there unseen, so the state is unknown.
-        if (windowPassed && !streaming && !ended && !startStreamFailed && !out.has("error")
-                && lastGoodRead < streamDeadline - streamWindowMs / 4) {
-            out.put("error", "Could not read the call's events at the end of the stream window; the bot may be on the call.");
+        // Absence is proven only by a successful history read after the stream window plus the history's lag.
+        boolean confirmedAbsent = sent && !streaming && lastGoodRead >= confirmBy;
+        if (sent && !streaming && !ended && !confirmedAbsent && !out.has("error")
+                && System.currentTimeMillis() >= confirmBy) {
+            // The window passed but the history could not be read (429/5xx): stream_started may be there unseen.
+            out.put("error", "Could not read the call's events after the stream window; the bot may be on the call.");
         }
-        // Answered but the bot is known not to be on it (StartStream refused, or its stream window passed without
-        // stream_started): the caller would sit in silence on a billed call, so end it. Not when the tool's own time ran
-        // out while the bot may still be connecting, and not after an unknown state (lost contact, interrupted).
-        if (answered && !streaming && !ended && (startStreamFailed || (windowPassed && !out.has("error")))) {
+        boolean unknown = out.has("error");
+        if (startStreamError != null && !streaming) out.put("error", startStreamError + (unknown ? " " + out.path("error").asText() : ""));
+        if (startStreamError != null && streaming)
+            out.put("startStreamNote", "Exotel did not accept this tool's StartStream (" + startStreamError + "), but the bot is on the call: "
+                + "your event endpoint probably started it. Use exotel_legs_dial instead of call_bot when your endpoint starts the bot.");
+        // Answered but the bot is known not to be on it (StartStream refused, or a history read after the window shows
+        // no stream_started): the caller would sit in silence on a billed call, so end it. Never from an unknown state:
+        // the tool's own time running out, unreadable history, lost contact or an interrupt.
+        if (answered && !streaming && !ended && confirmedAbsent && !unknown) {
             boolean hungUp = false;
             try {
                 hungUp = api.call("POST", "/legs/" + leg + "/actions", actionBody("<Flow><Hangup/></Flow>", "bot-not-connected")).ok();
@@ -414,7 +426,7 @@ public class LegsService {
         else if (!answered && ENDED.stream().noneMatch(seen::contains))
             out.put("note", "Still not answered; the leg rings until its ring timeout. Follow it with exotel_legs_get legSid=" + leg + ".");
         else if (!answered) out.put("note", "The call ended without an answer.");
-        else if (!streaming && sent && !windowPassed && !out.has("error")) out.put("note", "Answered and StartStream accepted; the bot was still connecting when this tool returned. "
+        else if (!streaming && sent && !confirmedAbsent && !out.has("error")) out.put("note", "Answered and StartStream accepted; the bot was still connecting when this tool returned. "
             + "Follow it with exotel_legs_get legSid=" + leg + " (look for stream_started); end it with exotel_legs_action legSid=" + leg + " exoml=<Flow><Hangup/></Flow>.");
         else if (!streaming && !out.has("error")) out.put("note", "Answered, but the bot did not connect. Check the bot URL; see exotel_legs_get legSid=" + leg
             + "; end it with exotel_legs_action legSid=" + leg + " exoml=<Flow><Hangup/></Flow>.");

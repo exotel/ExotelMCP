@@ -238,7 +238,7 @@ class LegsServiceTest {
     @Test
     void anAnsweredCallIsHungUpWhenStartStreamKeepsFailing() throws Exception {
         java.util.List<String> actions = new java.util.ArrayList<>();
-        ObjectNode out = new LegsService().runBotCall(answeredThenStartStream(actions, 503), body(), LegsService.streamXml("wss://bot/x"), 5000, 0, LegsService.STREAM_WINDOW_MS, 0);
+        ObjectNode out = new LegsService().runBotCall(answeredThenStartStream(actions, 503), body(), LegsService.streamXml("wss://bot/x"), 5000, 0, 100, 0);
         assertFalse(out.path("botConnected").asBoolean());
         assertEquals(LegsService.START_STREAM_ATTEMPTS, actions.stream().filter("StartStream"::equals).count(), actions.toString());
         assertEquals("Hangup", actions.get(actions.size() - 1), "no dead air on a billed call: " + actions);
@@ -249,7 +249,7 @@ class LegsServiceTest {
     @Test
     void aStartStreamRefusalIsNotRetried() throws Exception {
         java.util.List<String> actions = new java.util.ArrayList<>();
-        ObjectNode out = new LegsService().runBotCall(answeredThenStartStream(actions, 400), body(), LegsService.streamXml("wss://bot/x"), 5000, 0, LegsService.STREAM_WINDOW_MS, 0);
+        ObjectNode out = new LegsService().runBotCall(answeredThenStartStream(actions, 400), body(), LegsService.streamXml("wss://bot/x"), 5000, 0, 100, 0);
         assertEquals(java.util.List.of("StartStream", "Hangup"), actions);
         assertTrue(out.path("hungUp").asBoolean(), out.toString());
     }
@@ -299,6 +299,78 @@ class LegsServiceTest {
         assertEquals(java.util.List.of("StartStream"), actions, "state unknown: no hangup");
         assertFalse(out.has("hungUp"), out.toString());
         assertTrue(out.path("note").asText().contains("Hangup"), "gives the hangup command: " + out);
+    }
+
+    @Test
+    void aGatewayErrorOnStartStreamIsNotTakenAsNotConnected() throws Exception {
+        // 502 (may have been applied), then the retry is refused as a duplicate; the bot then shows up.
+        java.util.List<String> actions = new java.util.ArrayList<>();
+        ObjectNode out = new LegsService().runBotCall(answeredThenStreamAfter(actions, 2, 502, 409), body(), LegsService.streamXml("wss://bot/x"),
+            5000, 0, LegsService.STREAM_WINDOW_MS, 0);
+        assertTrue(out.path("botConnected").asBoolean(), out.toString());
+        assertFalse(actions.contains("Hangup"), "no hangup on a call the bot may be on: " + actions);
+    }
+
+    @Test
+    void aGatewayErrorOnStartStreamHangsUpOnlyOnceAbsenceIsSeen() throws Exception {
+        java.util.List<String> actions = new java.util.ArrayList<>();
+        ObjectNode out = new LegsService().runBotCall(answeredThenStreamAfter(actions, Integer.MAX_VALUE, 504), body(), LegsService.streamXml("wss://bot/x"),
+            5000, 0, 100, 0);
+        assertEquals("Hangup", actions.get(actions.size() - 1), "history read after the window shows no bot: " + actions);
+        assertTrue(out.path("hungUp").asBoolean(), out.toString());
+    }
+
+    @Test
+    void streamStartedShowingUpLateInTheHistoryIsNotHungUp() throws Exception {
+        // stream_started appears in the history 250 ms after StartStream: past the 100 ms window, inside window + 300 ms lag.
+        java.util.List<String> actions = new java.util.ArrayList<>();
+        long[] acceptedAt = {0};
+        LegsService.Api api = (m, p, j) -> {
+            if ("POST".equals(m) && p.endsWith("/legs")) return dialed();
+            if ("POST".equals(m)) { actions.add(j.contains("Hangup") ? "Hangup" : "StartStream"); acceptedAt[0] = System.currentTimeMillis(); return new LegsService.Resp(202, "{}", "rq"); }
+            boolean on = acceptedAt[0] > 0 && System.currentTimeMillis() - acceptedAt[0] > 250;
+            return new LegsService.Resp(200, "{\"response\":{\"data\":{\"external_events\":[{\"event_info\":{\"event_name\":\"leg_answered\"},"
+                + "\"date_created\":\"2026-11-11T05:04:22Z\"}" + (on ? ",{\"event_info\":{\"event_name\":\"stream_started\"},\"date_created\":\"2026-11-11T05:04:23Z\"}" : "")
+                + "]}}}", "rq");
+        };
+        ObjectNode out = new LegsService().runBotCall(api, body(), LegsService.streamXml("wss://bot/x"), 5000, 0, 100, 0, 300);
+        assertTrue(out.path("botConnected").asBoolean(), out.toString());
+        assertEquals(java.util.List.of("StartStream"), actions);
+    }
+
+    /** Answered at once; StartStream answers with the given statuses in turn; stream_started appears after `readsUntilStream` reads following the first StartStream. */
+    private static LegsService.Api answeredThenStreamAfter(java.util.List<String> actions, int readsUntilStream, int... statuses) {
+        java.util.concurrent.atomic.AtomicInteger tries = new java.util.concurrent.atomic.AtomicInteger();
+        java.util.concurrent.atomic.AtomicInteger readsAfter = new java.util.concurrent.atomic.AtomicInteger();
+        return (m, p, j) -> {
+            if ("POST".equals(m) && p.endsWith("/legs")) return dialed();
+            if ("POST".equals(m)) {
+                actions.add(j.contains("Hangup") ? "Hangup" : "StartStream");
+                if (j.contains("Hangup")) return new LegsService.Resp(202, "{}", "rq");
+                return new LegsService.Resp(statuses[Math.min(tries.getAndIncrement(), statuses.length - 1)], "{}", "rq");
+            }
+            boolean on = tries.get() > 0 && readsAfter.incrementAndGet() > readsUntilStream;
+            return new LegsService.Resp(200, "{\"response\":{\"data\":{\"external_events\":[{\"event_info\":{\"event_name\":\"leg_answered\"},"
+                + "\"date_created\":\"2026-11-11T05:04:22Z\"}" + (on ? ",{\"event_info\":{\"event_name\":\"stream_started\"},\"date_created\":\"2026-11-11T05:04:23Z\"}" : "")
+                + "]}}}", "rq");
+        };
+    }
+
+    @Test
+    void aRefusedStartStreamWithUnreadableHistoryDoesNotHangUp() throws Exception {
+        // 409 (the user's endpoint may have started the bot), then every history read fails: state unknown.
+        java.util.List<String> actions = new java.util.ArrayList<>();
+        LegsService.Api api = (m, p, j) -> {
+            if ("POST".equals(m) && p.endsWith("/legs")) return dialed();
+            if ("POST".equals(m)) { actions.add(j.contains("Hangup") ? "Hangup" : "StartStream"); return new LegsService.Resp(409, "{}", "rq"); }
+            if (!actions.isEmpty()) return new LegsService.Resp(503, "{}", "rq");
+            return new LegsService.Resp(200, "{\"response\":{\"data\":{\"external_events\":[{\"event_info\":{\"event_name\":"
+                + "\"leg_answered\"},\"date_created\":\"2026-11-11T05:04:22Z\"}]}}}", "rq");
+        };
+        ObjectNode out = new LegsService().runBotCall(api, body(), LegsService.streamXml("wss://bot/x"), 5000, 0, 100, 0);
+        assertEquals(java.util.List.of("StartStream"), actions);
+        assertFalse(out.has("hungUp"), out.toString());
+        assertTrue(out.path("note").asText().contains("Hangup"), out.toString());
     }
 
     @Test
