@@ -144,7 +144,7 @@ async function voiceAiViaLegs(flags) {
         timeline.push({ at: rec.received_at, event: e.event_name, state: d.state, error: e.event_data && e.event_data.error });
         info(`  ${rec.received_at.slice(11, 23)} ${e.event_name}`);
         if (e.event_name === 'leg_answered' && !rec.duplicate) {
-          timeline.push(actRow('StartStream', await act(legSid, streamXml, 'start-stream')));
+          await startStream(act, legSid, streamXml, timeline, (ms) => new Promise((res) => setTimeout(res, ms)));
         }
         if (/^(leg_terminated|leg_failed_to_create)$/.test(e.event_name)) finish();
       },
@@ -168,7 +168,11 @@ async function voiceAiViaLegs(flags) {
   clearTimeout(timer); // otherwise the process stays alive until the timeout, after the call has ended
   server.close();
   const streamed = timeline.some((t) => t.event === 'stream_started');
-  out({ ok: streamed, leg: legSid, timeline }, () => `${streamed ? '✔' : '✘'} Leg ${legSid}\n` + timeline.map((t) => (t.action ? `    → ${t.action} ${t.status}` : `  ${t.at.slice(11, 23)} ${t.event}${t.error ? ` ${JSON.stringify(t.error)}` : ''}`)).join('\n'));
+  const over = timeline.some((t) => /^(leg_terminated|leg_failed_to_create)$/.test(t.event));
+  // The CLI stops listening here; if the leg is still up, say so and how to end it (the CLI cannot tell whether the bot is on).
+  out({ ok: streamed, leg: legSid, ended: over, timeline, ...(over ? {} : { next: `exotel leg hangup --leg-sid ${legSid}` }) },
+    () => `${streamed ? '✔' : '✘'} Leg ${legSid}\n` + timeline.map((t) => (t.action ? `    → ${t.action} ${t.status}` : `  ${t.at.slice(11, 23)} ${t.event}${t.error ? ` ${JSON.stringify(t.error)}` : ''}`)).join('\n')
+      + (over ? '' : `\n  The call may still be live. Check it: exotel leg get --leg-sid ${legSid}   End it: exotel leg hangup --leg-sid ${legSid}`));
   if (!streamed) process.exitCode = EXIT.ERROR;
 }
 
@@ -186,16 +190,32 @@ const ENDED = /^(leg_terminated|leg_failed_to_create|leg_failed|leg_disconnected
 // Event-history polling: about 60 reads a minute at most, inside Exotel's default 100/min account limit.
 const POLL_MS = 1000;
 const MAX_BACKOFF_MS = 8000;
+// After StartStream the bot has this long to connect, and the history shows events up to HISTORY_LAG_MS late.
+const STREAM_WINDOW_MS = 12000;
+const HISTORY_LAG_MS = 5000;
+
+/** StartStream, retried on 429/5xx (the caller is already listening). */
+async function startStream(act, legSid, streamXml, timeline, sleep) {
+  let s = await act(legSid, streamXml, 'start-stream');
+  for (let i = 1; i < 3 && (s.status === 429 || s.status >= 500); i++) {
+    timeline.push(actRow('StartStream', s));
+    await sleep(250 * 2 ** (i - 1));
+    s = await act(legSid, streamXml, 'start-stream');
+  }
+  timeline.push(actRow('StartStream', s));
+  return s;
+}
 
 /** Outbound, CLI-driven: watch the leg's event history and act on leg_answered (the history lags the pushed event). */
-async function followByPolling(a, legSid, { act, streamXml, flags, send = (req) => rest.send(req), sleep = (ms) => new Promise((res) => setTimeout(res, ms)), pollMs = POLL_MS, windowMs = 12000, graceMs = 5000 }) {
+async function followByPolling(a, legSid, { act, streamXml, flags, send = (req) => rest.send(req), sleep = (ms) => new Promise((res) => setTimeout(res, ms)), pollMs = POLL_MS, windowMs = STREAM_WINDOW_MS, lagMs = HISTORY_LAG_MS }) {
   const P = `/v2/accounts/{sid}/legs/${legSid}/external_events`;
   const seen = new Map();
   const timeline = [];
-  // --wait-timeout bounds the wait for the answer; once StartStream is sent the stream window always runs to its end,
-  // so a short --wait-timeout never hangs up a bot that is still connecting.
+  // --wait-timeout bounds the wait for the answer; once StartStream is sent the CLI always waits for the stream window
+  // plus the history's lag, so a short --wait-timeout never hangs up a bot that is still connecting.
   let deadline = Date.now() + Number(flags['wait-timeout'] || 75) * 1000;
-  let streamBy = Infinity;
+  let confirmBy = Infinity; // a good history read at or after this without stream_started proves the bot is not on
+  let giveUpAt = Infinity;  // stop waiting for such a read (reads keep failing): state unknown
   let sent = false;
   let startStreamAt = null;
   let error = null;
@@ -204,7 +224,7 @@ async function followByPolling(a, legSid, { act, streamXml, flags, send = (req) 
   let lastGoodRead = 0; // when an event-history read last succeeded
   info(`Leg ${legSid} created; following its event history…`);
   try {
-  while (Date.now() < deadline && Date.now() < streamBy) {
+  while (Date.now() < deadline && lastGoodRead < confirmBy && Date.now() < giveUpAt) {
     const r = await send(rest.buildRequest(a, { host: 'cpaas', path: P }));
     if (r.status === 429 || r.status >= 500) {
       // Throttled or a passing server error: wait longer each time and keep following the call.
@@ -232,24 +252,18 @@ async function followByPolling(a, legSid, { act, streamXml, flags, send = (req) 
       sent = true;
       // StartStream first: a Say sent before it delayed the bot by about 2 s on live calls.
       // The caller is already listening: retry throttling and passing server errors, like the polling does.
-      let s = await act(legSid, streamXml, 'start-stream');
-      for (let i = 1; i < 3 && (s.status === 429 || s.status >= 500); i++) {
-        timeline.push(actRow('StartStream', s));
-        await sleep(250 * 2 ** (i - 1));
-        s = await act(legSid, streamXml, 'start-stream');
-      }
-      timeline.push(actRow('StartStream', s));
+      const s = await startStream(act, legSid, streamXml, timeline, sleep);
       if (s.ok) {
         const created = s.data && s.data.response && s.data.response.data && s.data.response.data.created_at;
         startStreamAt = created ? Date.parse(String(created).replace(/^(\S+) (\S+) \+0000 UTC$/, '$1T$2Z')) : null;
-        streamBy = Date.now() + windowMs;
       } else {
-        // Your endpoint may have started the stream already (scaffold with BOT_WSS set): Exotel then refuses a second
-        // StartStream. Watch a few more seconds for stream_started before calling the call a failure.
+        // Not accepted does not mean the bot is off: your endpoint may have started it already (scaffold with BOT_WSS
+        // set; Exotel then refuses a second StartStream), and a 5xx may have been applied. Watch the history either way.
         startStreamError = `StartStream failed: HTTP ${s.status} ${apiMessage(s)}`.trim();
-        streamBy = Date.now() + graceMs;
       }
-      deadline = Math.max(deadline, streamBy);
+      confirmBy = Date.now() + windowMs + lagMs;
+      giveUpAt = confirmBy + windowMs / 2;
+      deadline = Math.max(deadline, giveUpAt);
     }
     if (seen.has('stream_started') || [...seen.keys()].some((n) => ENDED.test(n))) break;
     await sleep(pollMs);
@@ -263,17 +277,16 @@ async function followByPolling(a, legSid, { act, streamXml, flags, send = (req) 
   const ended = [...seen.keys()].some((n) => ENDED.test(n));
   let note = null;
   if (startStreamError && streamed) note = 'Your event endpoint had already started the bot, so Exotel refused the CLI\'s StartStream. Pass --no-follow next time.';
-  else if (startStreamError && !error) error = startStreamError;
-  // Answered but the bot is known not to be on it (StartStream refused, or its stream window passed without
-  // stream_started): end the call rather than leave the caller in silence on a billed call. Not after an unknown
-  // state (lost contact).
-  const windowPassed = Date.now() >= streamBy;
-  // The window only proves the bot is missing if the history was read near its end; if reads kept failing (429/5xx),
-  // stream_started may be there unseen, so the state is unknown.
-  if (windowPassed && sent && !startStreamError && !streamed && !ended && !error && lastGoodRead < streamBy - windowMs / 4)
-    error = 'Could not read the call\'s events at the end of the stream window; the bot may be on the call';
+  // Absence is proven only by a successful history read after the stream window plus the history's lag.
+  const confirmedAbsent = sent && !streamed && lastGoodRead >= confirmBy;
+  if (sent && !streamed && !ended && !confirmedAbsent && !error)
+    error = 'Could not read the call\'s events after the stream window; the bot may be on the call';
+  const unknown = !!error;
+  if (startStreamError && !streamed) error = unknown ? `${startStreamError}. ${error}` : startStreamError;
+  // Answered but a history read after the window shows no bot: end the call rather than leave the caller in silence
+  // on a billed call. Never from an unknown state (unreadable history, lost contact).
   let hungUp = false;
-  if (answered && !streamed && !ended && (startStreamError || (windowPassed && !error))) {
+  if (answered && !streamed && !ended && confirmedAbsent && !unknown) {
     try {
       const h = await act(legSid, '<Flow><Hangup/></Flow>', 'bot-not-connected');
       hungUp = !!h.ok;

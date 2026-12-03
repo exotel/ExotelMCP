@@ -99,7 +99,9 @@ test('legs polling: a lost connection after the dial keeps the leg SID', async (
 });
 
 // StartStream replies in turn; every event read returns `history` (a function of whether StartStream has been accepted).
+const acts0 = { n: 0 };
 const followActs = (actReplies, history, waitTimeout = 5, opts = {}) => {
+  acts0.n = 0;
   const acts = [];
   let accepted = false;
   const act = async (leg, xml) => {
@@ -132,7 +134,7 @@ test('legs follow: a refused StartStream is fine when the endpoint already start
 
 test('legs follow: answered but the bot cannot start: the call is hung up (no dead air)', async () => {
   const { r, acts } = await followActs([{ ok: false, status: 400, code: 3001, message: 'bad stream url', data: { response: { error_data: { code: 3001, message: 'bad stream url' } } } }] /* as rest.send returns it */,
-    () => events('leg_answered'), 0.3, { graceMs: 50 });
+    () => events('leg_answered'), 0.3, { windowMs: 50, lagMs: 0 });
   assert.strictEqual(r.ok, false);
   assert.match(r.error, /StartStream failed: HTTP 400/);
   assert.deepStrictEqual(acts, ['StartStream', 'Hangup']);
@@ -151,16 +153,41 @@ test('legs follow: a short --wait-timeout does not hang up a bot that is still c
 });
 
 test('legs follow: StartStream accepted but no stream_started within the stream window: hung up', async () => {
-  const { r, acts } = await followActs([{ ok: true, status: 202 }], () => events('leg_answered'), 5, { windowMs: 100 });
+  const { r, acts } = await followActs([{ ok: true, status: 202 }], () => events('leg_answered'), 5, { windowMs: 100, lagMs: 0 });
   assert.deepStrictEqual(acts, ['StartStream', 'Hangup']);
   assert.strictEqual(r.hungUp, true);
 });
 
 test('legs follow: history errors through the stream window leave the state unknown: no hangup', async () => {
-  const { r, acts } = await followActs([{ ok: true, status: 202 }], (ok) => (ok ? { ok: false, status: 503, data: {} } : events('leg_answered')), 5, { windowMs: 100 });
+  const { r, acts } = await followActs([{ ok: true, status: 202 }], (ok) => (ok ? { ok: false, status: 503, data: {} } : events('leg_answered')), 5, { windowMs: 100, lagMs: 0 });
   assert.deepStrictEqual(acts, ['StartStream'], 'no hangup on an unseen call');
   assert.strictEqual(r.hungUp, undefined);
   assert.match(r.error, /may be on the call/);
+});
+
+test('legs follow: a refused StartStream with unreadable history does not hang up (the endpoint may have started the bot)', async () => {
+  const { r, acts } = await followActs([{ ok: false, status: 409, data: {} }], (ok) => (acts0.n++ > 0 ? { ok: false, status: 503, data: {} } : events('leg_answered')), 5, { windowMs: 50, lagMs: 0 });
+  assert.deepStrictEqual(acts, ['StartStream'], 'no hangup on an unseen call');
+  assert.match(r.error, /409.*may be on the call/s);
+});
+
+test('legs follow: a refused StartStream then lost contact does not hang up', async () => {
+  let n = 0;
+  const acts = [];
+  const act = async (leg, xml) => { acts.push(/Hangup/.test(xml) ? 'Hangup' : 'StartStream'); return /Hangup/.test(xml) ? { ok: true, status: 202 } : { ok: false, status: 409, data: {} }; };
+  const send = async () => { if (n++ > 0) throw new Error('ECONNRESET'); return events('leg_answered'); };
+  const r = await quietly(() => followByPolling(fakeAuth, 'LEG1', { act, streamXml: '<Flow/>', flags: { 'wait-timeout': 5, json: true }, send, sleep: async () => {}, pollMs: 1, windowMs: 50, lagMs: 0 }));
+  assert.deepStrictEqual(acts, ['StartStream']);
+  assert.match(r.error, /ECONNRESET/);
+});
+
+test('legs follow: stream_started showing up late in the history (inside the lag) is not hung up', async () => {
+  let acceptedAt = 0;
+  const { r, acts } = await followActs([{ ok: true, status: 202 }],
+    (ok) => { if (ok && !acceptedAt) acceptedAt = Date.now(); return ok && Date.now() - acceptedAt > 150 ? events('leg_answered', 'stream_started') : events('leg_answered'); },
+    5, { windowMs: 50, lagMs: 200 });
+  assert.strictEqual(r.botConnected, true, JSON.stringify(r));
+  assert.deepStrictEqual(acts, ['StartStream']);
 });
 
 test('legs follow: a lost connection after the answer does not hang up (the bot may be on the call)', async () => {

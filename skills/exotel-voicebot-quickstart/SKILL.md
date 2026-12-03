@@ -13,6 +13,8 @@ takes `--json` for machine-readable output. The Exotel MCP tools named below are
 - A call rings a real phone and is billed. **Before placing a call, tell the user the bot, the
   number to call and the caller ID, and wait for their yes.** Only call numbers the user gave you.
   The CLI refuses billed actions without `--yes` (exit code 3); add `--yes` only after the user agreed.
+- Making a changed bot version live (`exotel_voicebot_bot_version_promote`, `exotel_voicebot_bot_traffic_set`) changes what real
+  callers hear: show the user the change and wait for their yes first. Read `exotel_voicebot_guide("start")` before changing a bot.
 - Everything else (creating the bot, reading transcripts, debugging) needs no approval.
 - Numbers in E.164, for example `+919876543210`.
 
@@ -77,7 +79,8 @@ answered but the onward connection failed, no speech, very short session, wrong 
 
 - Prompt / behaviour: read the current instruction with MCP `exotel_voicebot_assistant_get_config`
   (`version: "stable"`), then `exotel_voicebot_update_config` with the full new instruction in
-  `assistant_config` (creates a new bot version at 0% traffic), and `exotel_voicebot_bot_version_promote` to make it live.
+  `assistant_config` (creates a new bot version at 0% traffic). Test it, then, **after the user's yes**, `exotel_voicebot_bot_version_promote` to make it live
+  (or `exotel_voicebot_bot_traffic_set` to send part of the traffic first).
   Do not use angle brackets in prompts (the VoiceBot API removes them). Change one thing per iteration.
 - Opening line: it plays before the AI replies, so keep it short and never ask for the caller's name there
   ("Hi, this is City Dental.").

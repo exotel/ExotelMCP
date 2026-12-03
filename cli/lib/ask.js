@@ -252,23 +252,8 @@ async function ask(question, flags = {}) {
       info(`(status reference unavailable: ${e.message})`);
     }
   }
-  // Optional: the developer portal's own AI assistant (POST developer.exotel.com/api/chat, Gemini).
-  // Opt-in because the portal logs every question and its retrieval can miss pages; shown next to the grounded answer.
-  let portalAi = null;
-  if (flags.ai) {
-    try {
-      const r = await fetch(process.env.EXOTEL_PORTAL_AI_URL || 'https://developer.exotel.com/api/chat', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ question: String(question).slice(0, 500) }), signal: AbortSignal.timeout(45000),
-      });
-      const d = await r.json();
-      portalAi = { model: d.model, answer: d.answer, sources: (d.sources || []).map((x) => ({ title: x.title, url: x.url })) };
-    } catch (e) {
-      portalAi = { error: e.message };
-    }
-  }
   const answer = {
     question,
-    ...(portalAi ? { portalAi } : {}),
     ...(reference ? { reference } : {}),
     recommendations: ranked.map(({ it }) => ({ id: it.id, title: it.title, api: it.api, run: it.steps, gotchas: it.gotchas })),
     docs: pages.map((p) => ({ title: p.title, url: p.url, source: p.source, description: p.description })),
@@ -293,12 +278,6 @@ async function ask(question, flags = {}) {
       if (it.gotchas.length) lines.push('  Watch out:', ...it.gotchas.map((g) => `    • ${g}`));
       lines.push('');
     });
-    if (portalAi) {
-      lines.push(`Developer portal AI (${portalAi.model || 'unavailable'}; check against the docs above):`);
-      lines.push(...String(portalAi.answer || portalAi.error || '').split('\n').map((l) => `  ${l}`));
-      if (portalAi.sources && portalAi.sources.length) lines.push(`  sources: ${portalAi.sources.map((x) => x.title).join(', ')}`);
-      lines.push('');
-    }
     if (pages.length) lines.push('Docs:', ...pages.map((p) => `  ${p.title}  (${p.source})\n    ${p.url}`), '', 'Read one here: exotel docs show <url>');
     return lines.join('\n');
   });

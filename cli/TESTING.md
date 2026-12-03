@@ -81,10 +81,11 @@ Expect: `test-call` without `--yes` asks "Proceed? (y/N)"; transcript lists `ass
 Terminal 1 (bot):
 ```bash
 cd ExotelMCP/examples/exotel-voice-agent
+export BOT_TOKEN="$(python3 -c 'import secrets; print(secrets.token_urlsafe(24))')"   # same value in every terminal
 ./start.sh                                      # echo only; for AI add OPENAI_API_KEY=sk-... before ./start.sh
 ```
 
-Terminal 2 (self-test, then public URL):
+Terminal 2 (self-test, then public URL; export the same BOT_TOKEN first):
 ```bash
 cd ExotelMCP/examples/exotel-voice-agent
 .venv/bin/python test_local.py                  # expect: PASS
@@ -92,9 +93,9 @@ cd ExotelMCP/examples/exotel-voice-agent
 ngrok http 8080                                 # note the https host
 ```
 
-Terminal 3 (call):
+Terminal 3 (call; export the same BOT_TOKEN first):
 ```bash
-exotel voice-ai connect --to +91XXXXXXXXXX --stream-url "wss://<host>/echo?sample-rate=16000" --record --wait
+exotel voice-ai connect --to +91XXXXXXXXXX --stream-url "wss://<host>/echo?sample-rate=16000&token=$BOT_TOKEN" --record --wait
 ```
 
 Expect: your phone rings; you hear yourself (echo). Terminal 1 logs `start call=… first audio … ms`.
@@ -110,13 +111,13 @@ Interrupt it while it talks: it stops (log shows `✋ barge-in`).
 Needs from Exotel support: **an LP-enabled API key + token** and **an LP number (DID)**. Put them in your shell
 (`export EXOTEL_API_KEY=… EXOTEL_API_TOKEN=…`) or run `exotel login` with them.
 
-Terminal 1: `cd examples/exotel-voice-agent && PORT=8786 ./start.sh`
+Terminal 1: `cd examples/exotel-voice-agent && PORT=8786 ./start.sh` (export `BOT_TOKEN` first, and the same value in Terminal 3)
 Terminal 2: `ngrok http 8787` → note `<host>`
 
 Outbound (Terminal 3):
 ```bash
 exotel voice-ai connect --via legs --exophone <LP number> --to +91XXXXXXXXXX \
-  --stream-url "wss://<host>/echo?sample-rate=8000" --events "https://<host>/events" \
+  --stream-url "wss://<host>/echo?sample-rate=8000&token=$BOT_TOKEN" --events "https://<host>/events" \
   --listen 8787 --ws-proxy 8786
 ```
 
@@ -125,7 +126,7 @@ Expect, in order: `leg_connecting → leg_ringing → leg_answered`, then `Start
 
 Inbound: first ask Exotel support to attach the LP number to your HTTPS event endpoint (`exotel leg inbound --number … --events …` prints the request). Then:
 ```bash
-exotel voice-ai inbound --number <LP number> --stream-url "wss://<host>/echo?sample-rate=8000" \
+exotel voice-ai inbound --number <LP number> --stream-url "wss://<host>/echo?sample-rate=8000&token=$BOT_TOKEN" \
   --events "https://<host>/events" --listen 8787 --ws-proxy 8786
 ```
 Call the LP number from your phone. Expect `leg_incoming → Answer 202 → leg_answered → StartStream 202`.
@@ -148,7 +149,6 @@ exotel explain no-answer
 exotel explain --list | head -40
 exotel docs search warm transfer
 exotel docs show https://developer.exotel.com/docs/agentstream/connect-voice-ai
-exotel ask "how do I connect my bot over websocket" --ai      # adds the developer portal's AI answer (logs the question)
 ```
 
 Expect: a recommended route + command + gotchas, then pages from both developer.exotel.com and docs.exotel.com;

@@ -46,10 +46,11 @@ Start with A unless the user needs inbound calls or other applets.
 URL, and keeps no transcripts.
 
 ```bash
+export BOT_TOKEN="$(python3 -c 'import secrets; print(secrets.token_urlsafe(24))')"   # same value in every shell below
 cd examples/exotel-voice-agent && ./start.sh            # OPENAI_API_KEY=sk-... ./start.sh for AI paths
 .venv/bin/python test_local.py && .venv/bin/python test_ai_mock.py   # both must pass before a real call
 ngrok http 8080                                          # the user runs this; gives the public host
-exotel voice-ai connect --to <user number> --stream-url "wss://<host>/echo?sample-rate=16000" --wait
+exotel voice-ai connect --to <user number> --stream-url "wss://<host>/echo?sample-rate=16000&token=$BOT_TOKEN" --wait
 ```
 
 Once the user hears their own voice, switch `/echo` to the use case. For other providers use the
