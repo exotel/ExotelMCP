@@ -374,6 +374,32 @@ class LegsServiceTest {
     }
 
     @Test
+    void streamStoppedWithoutStreamStartedHangsUpAtOnce() throws Exception {
+        // Live 3 Dec: an unreachable bot URL gave stream_initiated, then stream_stopped, and the leg stayed up.
+        java.util.List<String> actions = new java.util.ArrayList<>();
+        LegsService.Api api = (m, p, j) -> {
+            if ("POST".equals(m) && p.endsWith("/legs")) return dialed();
+            if ("POST".equals(m)) { actions.add(j.contains("Hangup") ? "Hangup" : "StartStream"); return new LegsService.Resp(202, "{}", "rq"); }
+            String extra = actions.isEmpty() ? "" : ",{\"event_info\":{\"event_name\":\"stream_initiated\"},\"date_created\":\"2026-11-11T05:04:23Z\"}"
+                + ",{\"event_info\":{\"event_name\":\"stream_stopped\"},\"date_created\":\"2026-11-11T05:04:29Z\"}";
+            return new LegsService.Resp(200, "{\"response\":{\"data\":{\"external_events\":[{\"event_info\":{\"event_name\":\"leg_answered\"},"
+                + "\"date_created\":\"2026-11-11T05:04:22Z\"}" + extra + "]}}}", "rq");
+        };
+        long t0 = System.currentTimeMillis();
+        // Default 12 s window: the hangup must come from stream_stopped, not from the window running out.
+        ObjectNode out = new LegsService().runBotCall(api, body(), LegsService.streamXml("wss://bot/x"), 30_000, 0, LegsService.STREAM_WINDOW_MS, 0, LegsService.HISTORY_LAG_MS);
+        assertEquals(java.util.List.of("StartStream", "Hangup"), actions);
+        assertTrue(out.path("hungUp").asBoolean(), out.toString());
+        assertTrue(System.currentTimeMillis() - t0 < 2_000, "hung up at once");
+    }
+
+    @Test
+    void aShortBotIdIsRejectedBeforeAnyCall() {
+        String r = new LegsService().callBot("+919999999999", "02048566332", "https://me.example/ev", "1333a954", null, null, null);
+        assertTrue(r.contains("full ID"), r);
+    }
+
+    @Test
     void noRequestStartsThatCouldRunPastTheBudget() throws Exception {
         java.util.concurrent.atomic.AtomicInteger gets = new java.util.concurrent.atomic.AtomicInteger();
         LegsService.Api api = (m, p, j) -> {

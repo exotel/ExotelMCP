@@ -76,6 +76,7 @@ public class LegsService {
     /** call_bot rings at most this long, so the leg is answered or gone well before the tool returns (ring + 5 s history lag < budget). */
     static final int MAX_CALL_BOT_RING_SEC = 25;
 
+    static final java.util.regex.Pattern BOT_ID = java.util.regex.Pattern.compile("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$");
     static final Set<String> ENDED = Set.of("leg_terminated", "leg_failed_to_create", "leg_failed", "leg_disconnected", "leg_completed");
 
     private final ObjectMapper om = new ObjectMapper();
@@ -102,6 +103,7 @@ public class LegsService {
             @ToolParam(description = "Seconds to ring before giving up (10-25, default 20). The tool returns within about 40 s; for longer ringing use exotel_legs_dial", required = false) Integer ringTimeoutSec) {
         try {
             ObjectNode body = legBody(to, exophone, eventsUrl, customParam); // input checks first: nothing is sent on bad input
+            checkStream(botId, streamUrl);
             Cpaas c = cpaas();
             String url = resolveStream(botId, streamUrl);
             int ring = clamp(ringTimeoutSec, 10, MAX_CALL_BOT_RING_SEC, 20);
@@ -368,7 +370,8 @@ public class LegsService {
                 confirmBy = System.currentTimeMillis() + streamWindowMs + historyLagMs;
                 giveUpAt = confirmBy + streamWindowMs / 2;
             }
-            if (seen.contains("stream_started") || ENDED.stream().anyMatch(seen::contains)) break;
+            // stream_stopped without stream_started: Exotel gave up on the bot (unreachable, refused the WebSocket).
+            if (seen.contains("stream_started") || seen.contains("stream_stopped") || ENDED.stream().anyMatch(seen::contains)) break;
             if (pollMs > 0) Thread.sleep(pollMs);
         }
         } catch (InterruptedException e) {
@@ -386,7 +389,8 @@ public class LegsService {
         out.put("answered", answered);
         out.put("botConnected", streaming);
         // Absence is proven only by a successful history read after the stream window plus the history's lag.
-        boolean confirmedAbsent = sent && !streaming && lastGoodRead >= confirmBy;
+        // Or by stream_stopped with no stream_started: Exotel itself reports the bot never came on.
+        boolean confirmedAbsent = sent && !streaming && (lastGoodRead >= confirmBy || seen.contains("stream_stopped"));
         if (sent && !streaming && !ended && !confirmedAbsent && !out.has("error")
                 && System.currentTimeMillis() >= confirmBy) {
             // The window passed but the history could not be read (429/5xx): stream_started may be there unseen.
@@ -538,13 +542,17 @@ public class LegsService {
         return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;").replace("'", "&apos;");
     }
 
-    private String resolveStream(String botId, String streamUrl) {
+    /** Input checks only (no network), so a bad botId/streamUrl is refused before anything is looked up or sent. */
+    static void checkStream(String botId, String streamUrl) {
         if (notBlank(botId) == notBlank(streamUrl)) throw new IllegalArgumentException("give botId (an Exotel VoiceBot) or streamUrl (wss://…), one of them");
-        if (notBlank(streamUrl)) {
-            if (!WSS.matcher(streamUrl.trim()).matches()) throw new IllegalArgumentException("streamUrl must be a wss:// URL (call audio must be encrypted)");
-            return streamUrl.trim();
-        }
-        return voiceBotService.botStreamUrl(botId.trim());
+        if (notBlank(streamUrl) && !WSS.matcher(streamUrl.trim()).matches()) throw new IllegalArgumentException("streamUrl must be a wss:// URL (call audio must be encrypted)");
+        if (notBlank(botId) && !BOT_ID.matcher(botId.trim()).matches())
+            throw new IllegalArgumentException("botId must be the bot's full ID (a UUID like 1333a954-b9d4-4458-b77b-a1ab91bf719b); exotel_voicebot_list_all shows it");
+    }
+
+    private String resolveStream(String botId, String streamUrl) {
+        checkStream(botId, streamUrl);
+        return notBlank(streamUrl) ? streamUrl.trim() : voiceBotService.botStreamUrl(botId.trim());
     }
 
     private ObjectNode legBody(String to, String exophone, String eventsUrl, String customParam) {
