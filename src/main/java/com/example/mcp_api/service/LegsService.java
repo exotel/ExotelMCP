@@ -318,6 +318,8 @@ public class LegsService {
         Instant startStreamAt = null;
         long confirmBy = Long.MAX_VALUE; // a successful history read at or after this time without stream_started proves the bot is not on
         long giveUpAt = Long.MAX_VALUE;  // stop waiting for such a read (history reads keep failing): state unknown
+        String ourStream = null;   // action_sid of our accepted StartStream: stream events carry it
+        boolean ourStreamStopped = false;
         String startStreamError = null; // StartStream not accepted: the bot may still be on (endpoint already started it, or a 5xx applied anyway)
         long wait = pollMs;
         boolean historySeen = false;
@@ -343,6 +345,10 @@ public class LegsService {
             wait = pollMs;
             for (JsonNode e : events(ev)) {
                 String name = e.path("event_info").path("event_name").asText("");
+                // Only a stream_stopped for OUR StartStream proves our bot is off: the leg can carry other streams
+                // (e.g. one the user's event endpoint started), so match the action_sid Exotel echoes on stream events.
+                if ("stream_stopped".equals(name) && ourStream != null && ourStream.equals(e.path("event_info").path("action_sid").asText("")))
+                    ourStreamStopped = true;
                 if (name.isEmpty() || !seen.add(name)) continue;
                 ObjectNode row = timeline.addObject();
                 row.put("event", name);
@@ -367,11 +373,12 @@ public class LegsService {
                 // Not accepted does not mean the bot is off: the user's event endpoint may have started it already (Exotel then
                 // refuses a second StartStream), and a 5xx may have been applied. Watch the history either way.
                 if (!s.ok()) startStreamError = failure("StartStream", s);
+                else ourStream = notBlank(data(s).path("action_sid").asText("")) ? data(s).path("action_sid").asText() : null;
                 confirmBy = System.currentTimeMillis() + streamWindowMs + historyLagMs;
                 giveUpAt = confirmBy + streamWindowMs / 2;
             }
             // stream_stopped without stream_started: Exotel gave up on the bot (unreachable, refused the WebSocket).
-            if (seen.contains("stream_started") || seen.contains("stream_stopped") || ENDED.stream().anyMatch(seen::contains)) break;
+            if (seen.contains("stream_started") || ourStreamStopped || ENDED.stream().anyMatch(seen::contains)) break;
             if (pollMs > 0) Thread.sleep(pollMs);
         }
         } catch (InterruptedException e) {
@@ -389,8 +396,8 @@ public class LegsService {
         out.put("answered", answered);
         out.put("botConnected", streaming);
         // Absence is proven only by a successful history read after the stream window plus the history's lag.
-        // Or by stream_stopped with no stream_started: Exotel itself reports the bot never came on.
-        boolean confirmedAbsent = sent && !streaming && (lastGoodRead >= confirmBy || seen.contains("stream_stopped"));
+        // Or by Exotel stopping our own stream (matched by action_sid) with no stream_started: the bot never came on.
+        boolean confirmedAbsent = sent && !streaming && (lastGoodRead >= confirmBy || ourStreamStopped);
         if (sent && !streaming && !ended && !confirmedAbsent && !out.has("error")
                 && System.currentTimeMillis() >= confirmBy) {
             // The window passed but the history could not be read (429/5xx): stream_started may be there unseen.

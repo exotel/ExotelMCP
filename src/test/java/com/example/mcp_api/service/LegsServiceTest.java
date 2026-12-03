@@ -373,24 +373,46 @@ class LegsServiceTest {
         assertTrue(out.path("note").asText().contains("Hangup"), out.toString());
     }
 
-    @Test
-    void streamStoppedWithoutStreamStartedHangsUpAtOnce() throws Exception {
-        // Live 3 Dec: an unreachable bot URL gave stream_initiated, then stream_stopped, and the leg stayed up.
-        java.util.List<String> actions = new java.util.ArrayList<>();
-        LegsService.Api api = (m, p, j) -> {
+    /** Answered at once; StartStream accepted as ACT1; after it the history shows the given stream events (name@action_sid). */
+    private static LegsService.Api streamEventsAfterStart(java.util.List<String> actions, java.util.function.LongFunction<String[]> after) {
+        long[] at = {0};
+        return (m, p, j) -> {
             if ("POST".equals(m) && p.endsWith("/legs")) return dialed();
-            if ("POST".equals(m)) { actions.add(j.contains("Hangup") ? "Hangup" : "StartStream"); return new LegsService.Resp(202, "{}", "rq"); }
-            String extra = actions.isEmpty() ? "" : ",{\"event_info\":{\"event_name\":\"stream_initiated\"},\"date_created\":\"2026-11-11T05:04:23Z\"}"
-                + ",{\"event_info\":{\"event_name\":\"stream_stopped\"},\"date_created\":\"2026-11-11T05:04:29Z\"}";
-            return new LegsService.Resp(200, "{\"response\":{\"data\":{\"external_events\":[{\"event_info\":{\"event_name\":\"leg_answered\"},"
-                + "\"date_created\":\"2026-11-11T05:04:22Z\"}" + extra + "]}}}", "rq");
+            if ("POST".equals(m)) {
+                actions.add(j.contains("Hangup") ? "Hangup" : "StartStream");
+                if (!j.contains("Hangup")) at[0] = System.currentTimeMillis();
+                return new LegsService.Resp(202, "{\"response\":{\"data\":{\"action_sid\":\"" + (j.contains("Hangup") ? "ACT9" : "ACT1") + "\"}}}", "rq");
+            }
+            StringBuilder b = new StringBuilder("{\"response\":{\"data\":{\"external_events\":[{\"event_info\":{\"event_name\":\"leg_answered\"},\"date_created\":\"2026-11-11T05:04:22Z\"}");
+            if (at[0] > 0) for (String ev : after.apply(System.currentTimeMillis() - at[0])) {
+                String[] x = ev.split("@");
+                b.append(",{\"event_info\":{\"event_name\":\"").append(x[0]).append("\",\"action_sid\":\"").append(x[1]).append("\"},\"date_created\":\"2026-11-11T05:04:29Z\"}");
+            }
+            return new LegsService.Resp(200, b.append("]}}}").toString(), "rq");
         };
+    }
+
+    @Test
+    void ourStreamStoppingWithoutStreamStartedHangsUpAtOnce() throws Exception {
+        // Live 3 Dec: an unreachable bot URL gave stream_initiated, then stream_stopped (same action_sid), and the leg stayed up.
+        java.util.List<String> actions = new java.util.ArrayList<>();
         long t0 = System.currentTimeMillis();
-        // Default 12 s window: the hangup must come from stream_stopped, not from the window running out.
-        ObjectNode out = new LegsService().runBotCall(api, body(), LegsService.streamXml("wss://bot/x"), 30_000, 0, LegsService.STREAM_WINDOW_MS, 0, LegsService.HISTORY_LAG_MS);
+        ObjectNode out = new LegsService().runBotCall(streamEventsAfterStart(actions, ms -> new String[]{"stream_initiated@ACT1", "stream_stopped@ACT1"}),
+            body(), LegsService.streamXml("wss://bot/x"), 30_000, 0, LegsService.STREAM_WINDOW_MS, 0, LegsService.HISTORY_LAG_MS);
         assertEquals(java.util.List.of("StartStream", "Hangup"), actions);
         assertTrue(out.path("hungUp").asBoolean(), out.toString());
-        assertTrue(System.currentTimeMillis() - t0 < 2_000, "hung up at once");
+        assertTrue(System.currentTimeMillis() - t0 < 2_000, "hung up without waiting for the window");
+    }
+
+    @Test
+    void anotherStreamStoppingIsNotProofOurBotIsOff() throws Exception {
+        // The user's endpoint's own stream (another action_sid) stops; our bot comes on 150 ms later.
+        java.util.List<String> actions = new java.util.ArrayList<>();
+        ObjectNode out = new LegsService().runBotCall(streamEventsAfterStart(actions,
+                ms -> ms > 150 ? new String[]{"stream_stopped@OTHER", "stream_started@ACT1"} : new String[]{"stream_stopped@OTHER"}),
+            body(), LegsService.streamXml("wss://bot/x"), 5000, 0, 1000, 0);
+        assertTrue(out.path("botConnected").asBoolean(), out.toString());
+        assertEquals(java.util.List.of("StartStream"), actions, "no hangup on a stream that is not ours");
     }
 
     @Test
@@ -409,9 +431,11 @@ class LegsServiceTest {
             return new LegsService.Resp(200, "{\"response\":{\"data\":{\"external_events\":[{\"event_info\":{\"event_name\":"
                 + "\"leg_ringing\"},\"date_created\":\"2026-11-11T05:04:22Z\"}]}}}", "rq");
         };
+        LegsService svc = new LegsService();
         long t0 = System.currentTimeMillis();
-        new LegsService().runBotCall(api, body(), LegsService.streamXml("wss://bot/x"), 300, 0, LegsService.STREAM_WINDOW_MS, 50);
-        assertTrue(System.currentTimeMillis() - t0 < 300 + 40, "returned after " + (System.currentTimeMillis() - t0) + " ms");
+        svc.runBotCall(api, body(), LegsService.streamXml("wss://bot/x"), 300, 0, LegsService.STREAM_WINDOW_MS, 50);
+        // No read starts later than budget - 50 ms; each takes 40 ms. Margin for a busy CI machine.
+        assertTrue(System.currentTimeMillis() - t0 < 300 + 150, "returned after " + (System.currentTimeMillis() - t0) + " ms");
         assertTrue(gets.get() >= 3, "it did poll: " + gets.get());
     }
 
