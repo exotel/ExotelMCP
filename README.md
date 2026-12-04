@@ -207,6 +207,12 @@ Example (Cursor `~/.cursor/mcp.json`):
 
 ## Usage
 
+**Only some products? Ask for a toolset.** Add `?toolsets=` to the MCP URL (or send the `X-Exotel-Toolsets` header)
+and the agent lists only those tools, which keeps it faster and more accurate. Comma-separated:
+`voicebot`, `toolserver`, `calls`, `messaging`, `cqa`, `aiassist`, `audio`. Example:
+`https://mcp.exotel.com/mcp?toolsets=voicebot,calls`. No toolsets means every tool; a tool called by name always works.
+`exotel_setup_guide` and `exotel_build_config` are always listed. `aiassist` lists nothing while AI Assist is off on the server.
+
 Once configured, you can use Claude to interact with Exotel services using natural language commands. Simply describe what you want to do, and Claude will handle the API calls through the MCP server.
 
 **Example Commands:**
