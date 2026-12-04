@@ -93,12 +93,48 @@ public class StreamableHttpConfig {
         return value == null || value.isBlank();
     }
 
+    /** CV-3871: true (VOICEBOT_LEGACY_TOOLS=true) keeps the built-in voicebot and Tools Server tools; false federates. */
+    @org.springframework.beans.factory.annotation.Value("${exotel.voicebot.legacy-tools:false}")
+    private boolean legacyVoicebotTools = false;
+
+    /** The tools of the voicebot application's and the Tools Server's own MCP endpoints (CV-3871). */
+    @Autowired(required = false)
+    private com.example.mcp_api.service.RemoteVoicebotTools remoteVoicebotTools;
+
+    /**
+     * Built-in tools the voicebot and Tools Server MCP endpoints replace. The federated setup hides them; every other
+     * built-in tool (place_call, call_status, guide, quick create, Tools Extension routes, tenant and corpus create,
+     * bot_create, update_config, list_phone_numbers) stays, as no endpoint serves it.
+     */
+    static final java.util.Set<String> REPLACED_BY_FEDERATED = java.util.Set.of(
+        "exotel_voicebot_list_all", "exotel_voicebot_get_details", "exotel_voicebot_delete",
+        "exotel_voicebot_bot_versions_list", "exotel_voicebot_bot_version_promote", "exotel_voicebot_bot_traffic_set",
+        "exotel_voicebot_assistant_create", "exotel_voicebot_assistant_get_config",
+        "exotel_voicebot_persona_create", "exotel_voicebot_persona_list", "exotel_voicebot_persona_update",
+        "exotel_voicebot_catalog_llm_models", "exotel_voicebot_catalog_asr_models", "exotel_voicebot_catalog_vad_configs",
+        "exotel_voicebot_tts_list_providers", "exotel_voicebot_tts_list_voices", "exotel_voicebot_conversations_list",
+        "exotel_tools_server_table_list", "exotel_tools_server_table_get", "exotel_tools_server_table_create",
+        "exotel_tools_server_table_update", "exotel_tools_server_table_delete",
+        "exotel_tools_server_table_row_list", "exotel_tools_server_table_row_get", "exotel_tools_server_table_row_create",
+        "exotel_tools_server_table_row_update", "exotel_tools_server_table_row_delete",
+        "exotel_tools_server_tool_list", "exotel_tools_server_tool_get", "exotel_tools_server_tool_create",
+        "exotel_tools_server_tool_update", "exotel_tools_server_tool_version_list", "exotel_tools_server_tool_version_get",
+        "exotel_tools_server_tool_version_create", "exotel_tools_server_tool_version_test",
+        "exotel_tools_server_corpus_list", "exotel_tools_server_corpus_get", "exotel_tools_server_corpus_delete");
+
+    /** Federated when the legacy flag is not set and the remote-tools service is present. */
+    boolean federated() {
+        return !legacyVoicebotTools && remoteVoicebotTools != null;
+    }
+
+
     /**
      * True when the operator switched this tool's product off by leaving its base URL empty:
      * VOICEBOT_BASE_URL takes every exotel_voicebot_* tool, TE_BASE_URL the exotel_voicebot_te_* tools and
      * TOOLS_SERVER_BASE_URL every exotel_tools_server_* tool. The read-only guide is never switched off.
      */
     boolean isSwitchedOff(String toolName) {
+        if (toolName != null && federated() && REPLACED_BY_FEDERATED.contains(toolName)) return true;
         if (toolName == null || "exotel_voicebot_guide".equals(toolName)) return false;
         if (toolName.startsWith("exotel_tools_server_")) return blank(toolsServerBaseUrl);
         if (!toolName.startsWith("exotel_voicebot_")) return false;
@@ -368,6 +404,18 @@ public class StreamableHttpConfig {
             }
         }
             
+        // Federated: the endpoints' tools come after the built-in ones; a built-in name is never replaced.
+        if (federated()) {
+            java.util.Set<Object> builtIn = new java.util.HashSet<>();
+            tools.forEach(tool -> builtIn.add(tool.get("name")));
+            for (Map<String, Object> remote : remoteVoicebotTools.listTools()) {
+                Object name = remote.get("name");
+                if (!builtIn.contains(name) && inToolsets(String.valueOf(name), toolsets)) {
+                    tools.add(remote);
+                }
+            }
+        }
+
         Map<String, Object> result = Map.of("tools", tools);
         return Map.of(
             "jsonrpc", "2.0",
@@ -469,6 +517,12 @@ public class StreamableHttpConfig {
                 if (toolResult != null) break; // Exit if tool was found and executed
             }
             
+            if (toolResult == null && federated()) {
+                Map<String, Object> remoteResult = remoteVoicebotTools.callTool(toolName, arguments);
+                if (remoteResult != null) {
+                    return Map.of("jsonrpc", "2.0", "id", id, "result", remoteResult);
+                }
+            }
             if (toolResult == null) {
                 toolResult = "Unknown tool: " + toolName;
                 isError = true;
