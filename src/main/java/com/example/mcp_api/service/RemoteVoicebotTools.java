@@ -112,8 +112,12 @@ public class RemoteVoicebotTools {
     /** Same-name tools already reported, so the warning is written once per name. */
     private final Set<String> warnedDuplicates = ConcurrentHashMap.newKeySet();
 
-    private record CachedList(List<Map<String, Object>> tools, long expiresAtMillis) {
+    /** {@code failure} is set when the list could not be read and no earlier list was kept. */
+    private record CachedList(List<Map<String, Object>> tools, long expiresAtMillis, String failure) {
     }
+
+    /** The last list each endpoint answered, served while a refresh fails (a 429 or a restart). */
+    private final Map<String, List<Map<String, Object>>> lastGood = new ConcurrentHashMap<>();
 
     /**
      * One service that serves tools: where its endpoint is for this caller and what this server offers of it.
@@ -239,27 +243,54 @@ public class RemoteVoicebotTools {
         return new ArrayList<>(byName.values());
     }
 
+    /**
+     * True when the source ("voicebot" or "tools-server") offers this caller at least one tool now. The built-in
+     * tools it replaces are hidden only then, so a caller whose endpoint is switched off, failing or unreachable
+     * keeps the built-in tools.
+     */
+    public boolean serves(String sourceKey) {
+        for (Source source : sources()) {
+            if (source.key().equals(sourceKey)) {
+                return !listTools(source).isEmpty();
+            }
+        }
+        return false;
+    }
+
     private List<Map<String, Object>> listTools(Source source) {
+        return listing(source).tools();
+    }
+
+    private CachedList listing(Source source) {
         String endpoint;
         try {
             endpoint = source.endpoint().get();
         } catch (IllegalArgumentException e) {
-            return List.of();
+            return new CachedList(List.of(), Long.MAX_VALUE, null);
         }
         CachedList cached = cache.get(endpoint);
         long now = System.currentTimeMillis();
         if (cached != null && cached.expiresAtMillis() > now) {
-            return cached.tools();
+            return cached;
         }
         try {
             Map<String, Object> result = rpc(endpoint, source.basicToken().get(), "tools/list", Map.of());
             List<Map<String, Object>> offered = filterAndPrefix(source, result.get("tools"));
-            cache.put(endpoint, new CachedList(offered, now + refreshSeconds * 1000));
-            return offered;
+            CachedList fresh = new CachedList(offered, now + refreshSeconds * 1000, null);
+            cache.put(endpoint, fresh);
+            lastGood.put(endpoint, offered);
+            return fresh;
         } catch (Exception e) {
-            logger.warn("Remote {} tools/list failed: {}", source.key(), describe(e));
-            cache.put(endpoint, new CachedList(List.of(), now + FAILURE_CACHE_MILLIS));
-            return List.of();
+            // A failed refresh keeps the last list: a rate limit or a restart must not turn every tool into
+            // "unknown tool". With no earlier list the failure is kept, so a call says why it cannot run.
+            List<Map<String, Object>> kept = lastGood.get(endpoint);
+            logger.warn("Remote {} tools/list failed: {}{}", source.key(), describe(e),
+                    kept == null ? "" : "; serving the last list");
+            CachedList listing = kept == null
+                    ? new CachedList(List.of(), now + FAILURE_CACHE_MILLIS, describe(e))
+                    : new CachedList(kept, now + FAILURE_CACHE_MILLIS, null);
+            cache.put(endpoint, listing);
+            return listing;
         }
     }
 
@@ -292,6 +323,16 @@ public class RemoteVoicebotTools {
                         ? String.valueOf(status.getStatusCode().value()) : "failed", true, started);
                 return Map.of(
                         "content", List.of(Map.of("type", "text", "text", prefixedName + " failed: " + describe(e))),
+                        "isError", true);
+            }
+        }
+        // Not offered. If a source with this prefix could not list its tools, say so instead of "unknown tool".
+        for (Source source : sources()) {
+            String failure = prefixedName.startsWith(source.prefix()) ? listing(source).failure() : null;
+            if (failure != null) {
+                return Map.of(
+                        "content", List.of(Map.of("type", "text", "text", prefixedName + " is not available right now: the "
+                                + source.key() + " tools could not be listed (" + failure + "). Try again in a few seconds.")),
                         "isError", true);
             }
         }

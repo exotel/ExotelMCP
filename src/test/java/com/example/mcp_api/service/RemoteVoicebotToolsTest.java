@@ -223,11 +223,37 @@ class RemoteVoicebotToolsTest {
     }
 
     @Test
-    void upstreamFailureGivesAnEmptyListNotAnError() {
-        listStatus.set(503);
+    void aFailureWithNoEarlierListOffersNothingAndACallSaysWhy() {
+        listStatus.set(429);
 
         assertTrue(remote.listTools().isEmpty());
-        assertNull(remote.callTool("exotel_voicebot_list_voicebots", Map.of()));
+        assertFalse(remote.serves("voicebot"));
+        Map<String, Object> result = remote.callTool("exotel_voicebot_list_voicebots", Map.of());
+        assertNotNull(result, "not 'unknown tool'");
+        assertEquals(true, result.get("isError"));
+        assertTrue(result.toString().contains("not available right now") && result.toString().contains("HTTP 429"),
+                result.toString());
+        assertTrue(calls.isEmpty(), "nothing is forwarded");
+        assertNull(remote.callTool("exotel_send_sms", Map.of()), "another product's name is still unknown here");
+    }
+
+    @Test
+    void aFailedRefreshKeepsServingTheLastList() {
+        remote.refreshSeconds = 0;
+        assertEquals(List.of("exotel_voicebot_list_voicebots"), offeredNames());
+
+        listStatus.set(429);
+        assertEquals(List.of("exotel_voicebot_list_voicebots"), offeredNames());
+        assertTrue(remote.serves("voicebot"));
+        Map<String, Object> result = remote.callTool("exotel_voicebot_list_voicebots", Map.of());
+        assertEquals(false, result.get("isError"));
+        assertEquals("list_voicebots", calls.get(0).path("name").asText());
+    }
+
+    @Test
+    void servesIsPerSource() {
+        assertTrue(remote.serves("voicebot"));
+        assertFalse(remote.serves("tools-server"), "an empty base URL switches that source off");
     }
 
     @Test

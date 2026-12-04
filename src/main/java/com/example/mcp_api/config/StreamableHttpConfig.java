@@ -127,6 +127,15 @@ public class StreamableHttpConfig {
         return !legacyVoicebotTools && remoteVoicebotTools != null;
     }
 
+    /**
+     * A replaced built-in is hidden only when the endpoint that replaces it offers this caller tools now. A caller
+     * whose endpoint is switched off, failing or not reachable with its credentials keeps the built-in tool.
+     */
+    boolean replacedForThisCaller(String toolName) {
+        if (!federated() || !REPLACED_BY_FEDERATED.contains(toolName)) return false;
+        return remoteVoicebotTools.serves(toolName.startsWith("exotel_tools_server_") ? "tools-server" : "voicebot");
+    }
+
 
     /**
      * True when the operator switched this tool's product off by leaving its base URL empty:
@@ -134,7 +143,7 @@ public class StreamableHttpConfig {
      * TOOLS_SERVER_BASE_URL every exotel_tools_server_* tool. The read-only guide is never switched off.
      */
     boolean isSwitchedOff(String toolName) {
-        if (toolName != null && federated() && REPLACED_BY_FEDERATED.contains(toolName)) return true;
+        if (toolName != null && replacedForThisCaller(toolName)) return true;
         if (toolName == null || "exotel_voicebot_guide".equals(toolName)) return false;
         if (toolName.startsWith("exotel_tools_server_")) return blank(toolsServerBaseUrl);
         if (!toolName.startsWith("exotel_voicebot_")) return false;

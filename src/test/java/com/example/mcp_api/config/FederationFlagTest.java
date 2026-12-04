@@ -67,6 +67,7 @@ class FederationFlagTest {
                 Map.of("name", "exotel_voicebot_list_tables", "description", "Lists tables", "inputSchema", Map.of("type", "object"))));
         when(remote.callTool(eq("exotel_voicebot_list_voicebots"), anyMap())).thenReturn(
                 Map.of("content", List.of(Map.of("type", "text", "text", "[]")), "isError", false));
+        when(remote.serves(any())).thenReturn(true);
         ReflectionTestUtils.setField(config, "remoteVoicebotTools", remote);
     }
 
@@ -120,6 +121,21 @@ class FederationFlagTest {
         assertEquals(others(legacy), others(federated));
         assertEquals(kept(), intersection(kept(), federated));
         assertEquals(kept(), intersection(kept(), legacy));
+    }
+
+    @Test
+    void anEndpointThatOffersThisCallerNothingLeavesItsBuiltInsInPlace() {
+        // Prod before its endpoints are switched on, an endpoint that is down, or a caller with admin credentials only.
+        when(remote.serves("voicebot")).thenReturn(false);
+        Set<String> tools = listed();
+        Set<String> voicebotReplaced = StreamableHttpConfig.REPLACED_BY_FEDERATED.stream()
+                .filter(n -> n.startsWith("exotel_voicebot_")).collect(Collectors.toSet());
+        assertTrue(tools.containsAll(voicebotReplaced), "voicebot built-ins stay: " + diff(voicebotReplaced, tools));
+        assertFalse(tools.contains("exotel_tools_server_table_list"), "the Tools Server endpoint still serves, so its built-ins stay hidden");
+        assertFalse(String.valueOf(call("exotel_voicebot_list_all")).contains("switched off"), "the built-in is not refused");
+
+        when(remote.serves("tools-server")).thenReturn(false);
+        assertTrue(listed().containsAll(StreamableHttpConfig.REPLACED_BY_FEDERATED));
     }
 
     @Test
