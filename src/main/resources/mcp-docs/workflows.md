@@ -15,7 +15,7 @@ Placeholders are UPPER_CASE. Get the user's yes before any call with `confirm=tr
    `{"name":"Pickup reminder","supported_languages":["en"],"assistant_config":{"id":"ASSISTANT_ID","version":"stable","input":{"modality":"text","mime_type":"text/plain"},"output":{"modality":"text","mime_type":"text/plain"}},"voice_config":{"provider":{"id":"TTS_PROVIDER_ID"},"model":{"id":"TTS_MODEL_ID"},"voice":{"id":"VOICE_ID"}},"asr_config":{"provider":{"id":"ASR_PROVIDER_ID"},"model":{"id":"ASR_MODEL_ID"}},"vad_config":{"provider_id":"VAD_PROVIDER_ID","config_id":"VAD_ID"},"greeting_message":{"text":"Hello {customer_name}.","enabled":true}}`
    v1 is stable at once: no promote.
 5. **Read back**: `exotel_voicebot_get_details(BOT_ID)` and `exotel_voicebot_assistant_get_config(ASSISTANT_ID, "v1")`. Compare every field you sent.
-6. **Test** (recipe j). For inbound calls the user attaches a flow with the Voicebot applet to a number in the Exotel dashboard.
+6. **Test** (recipe i). For inbound calls the user attaches a flow with the Voicebot applet to a number in the Exotel dashboard.
 
 ## b. Quick AI-generated draft
 1. `exotel_voicebot_create(textContent)` with a brief under 5,000 characters → keep the generation id.
@@ -56,18 +56,11 @@ Placeholders are UPPER_CASE. Get the user's yes before any call with `confirm=tr
 3. `tool_create(name, "tabular_data", description, {"data_table_id":"TABLE_ID","operation":"search","searchable_columns":["phone"],"default_limit":5})`.
 4. Test with a value **and without one** (no filter returns unfiltered rows), activate, attach as in e5.
 
-## h. Tools Extension route as a tool
-1. `exotel_voicebot_te_route_create(name, "POST", "orders/status", yaml, changeLog)` → ROUTE_ID. Version 1 is live at once. The body arrives as a string: start with `- unmarshal: {json: {library: Jackson}}` before `${body[order_id]}`; return compact JSON with `Content-Type: application/json`.
-2. `exotel_voicebot_te_route_test(ROUTE_ID, bodyJson={"order_id":"A-1001"})`. Outbound calls really happen. On failure `exotel_voicebot_te_runs_get(routeId=ROUTE_ID, includeSteps=true)`.
-3. `exotel_voicebot_te_route_attach_as_tool(ROUTE_ID, toolName, description, inputSchemaJson)` → TOOL_ID and version id in `tools_server_result`.
-4. Test, activate, attach as in e2–e5. After a call, `te_runs_get(sessionId=SESSION_ID)` lists its runs.
-
-## i. Roll back
+## h. Roll back
 - **Bot version**: `bot_versions_list` → `bot_version_promote(BOT_ID, "vPREV", confirm=true)` after a yes, or `bot_traffic_set` with `{"vPREV":100}`.
 - **Tool version**: `tool_version_list` → `tool_update(TOOL_ID, "active", OLD_VERSION_ID)`. Test it first if `tested` is false.
-- **Route**: `te_route_get(ROUTE_ID, includeVersions=true)` → `te_route_get(ROUTE_ID, version=N)` → `te_route_update(ROUTE_ID, thatYaml, "Roll back to N")` → preview → yes → `confirm=true`.
 
-## j. Test call
+## i. Test call
 1. Get the number to call and the user's yes. `exotel_voicebot_list_phone_numbers` → an ExoPhone for `callerId`.
 2. `exotel_voicebot_place_call(toNumber="+91XXXXXXXXXX", voiceBotId=BOT_ID, callerId=EXOPHONE)` → Call Sid. Use `+` and the country code; a bare 10-digit number is treated as Indian.
 3. `exotel_voicebot_call_status(CALL_SID)` → status, duration.

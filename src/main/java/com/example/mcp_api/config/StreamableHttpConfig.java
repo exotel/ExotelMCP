@@ -86,8 +86,8 @@ public class StreamableHttpConfig {
     @org.springframework.beans.factory.annotation.Value("${exotel.tools.server.base.url:https://tools-server-prod.mum1.exotel.com}")
     private String toolsServerBaseUrl = "https://tools-server-prod.mum1.exotel.com";
 
-    @org.springframework.beans.factory.annotation.Value("${exotel.voicebot.te.base.url:https://voicebot-te.in.exotel.com/voicebot}")
-    private String teBaseUrl = "https://voicebot-te.in.exotel.com/voicebot";
+    @org.springframework.beans.factory.annotation.Value("${exotel.voicebot.te.base.url:}")
+    private String teBaseUrl = "";
 
     private static boolean blank(String value) {
         return value == null || value.isBlank();
