@@ -6,8 +6,6 @@ import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.annotation.Order;
 import org.springframework.stereotype.Component;
 
@@ -43,21 +41,10 @@ public class AuthFilter implements Filter {
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
-    /** Requests one account may have in flight at once when nothing else is configured. */
-    static final int DEFAULT_MAX_IN_FLIGHT_PER_ACCOUNT = 10;
-
     private final ExotelCredentialVerifier verifier;
-    private final InFlightLimiter inFlight;
 
     public AuthFilter(ExotelCredentialVerifier verifier) {
-        this(verifier, DEFAULT_MAX_IN_FLIGHT_PER_ACCOUNT);
-    }
-
-    @Autowired
-    public AuthFilter(ExotelCredentialVerifier verifier,
-                      @Value("${exotel.mcp.max-in-flight-per-account:" + DEFAULT_MAX_IN_FLIGHT_PER_ACCOUNT + "}") int maxInFlightPerAccount) {
         this.verifier = verifier;
-        this.inFlight = new InFlightLimiter(maxInFlightPerAccount);
     }
 
     @Override
@@ -127,44 +114,9 @@ public class AuthFilter implements Filter {
 
             httpRequest.setAttribute(AuthCredentials.REQUEST_ATTRIBUTE, credentials);
             logger.debug("Auth verified — products configured: {}", credentials.configuredProductsSummary());
-
-            // CV-3871: at most N calls (POSTs) of one account run at once; the next is told to retry. A GET is a
-            // long-lived event stream and would hold its slot for as long as the client keeps it open.
-            if (!"POST".equalsIgnoreCase(httpRequest.getMethod())) {
-                chain.doFilter(request, response);
-                return;
-            }
-            String account = inFlightKey(credentials, httpRequest);
-            if (!inFlight.tryAcquire(account)) {
-                httpResponse.setHeader("Retry-After", "1");
-                reject(httpRequest, httpResponse, 429, "too_many_concurrent_requests",
-                        "This account already has " + inFlight.maxPerAccount()
-                                + " requests in progress. Retry when one finishes.");
-                return;
-            }
-            try {
-                chain.doFilter(request, response);
-            } finally {
-                inFlight.release(account);
-            }
-            return;
         }
 
         chain.doFilter(request, response);
-    }
-
-    /**
-     * Whose budget a request uses: the account the credentials name, else (credentials for products without an
-     * account id) the client address the verification buckets use.
-     */
-    private String inFlightKey(AuthCredentials credentials, HttpServletRequest request) {
-        for (String id : new String[] {credentials.getVoicebotAccountId(), credentials.getAccountSid(),
-                credentials.effectiveCallsAccountId()}) {
-            if (id != null && !id.isBlank()) {
-                return "account:" + id;
-            }
-        }
-        return "client:" + clientKey(request);
     }
 
     /**
