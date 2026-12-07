@@ -102,6 +102,11 @@ jobs:
           # A re-run must not add a second draft for the same tag, and must never touch a published release.
           state=$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft 2>/dev/null || echo none)
           if [ "$state" = "false" ]; then
+            V="${GITHUB_REF_NAME#cli-v}"
+            if [ "$(npm view "exotel-cli@$V" version 2>/dev/null)" = "$V" ]; then
+              echo "$GITHUB_REF_NAME is already public and on npm (a re-run after publish): nothing to rebuild"
+              exit 0
+            fi
             echo "::error::Release $GITHUB_REF_NAME is already published. Bump the version and tag again."
             exit 1
           elif [ "$state" = "true" ]; then
@@ -155,7 +160,16 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-        run: gh release edit "$GITHUB_REF_NAME" --draft=false   # GitHub picks "Latest" by version and date
+        run: |
+          # Publishing a draft marks it Latest by default: only the highest stable cli-v* version may take it.
+          V="${GITHUB_REF_NAME#cli-v}"
+          if [ "${V#*-}" != "$V" ]; then
+            flags="--prerelease --latest=false"
+          else
+            high=$(gh api "repos/$GH_REPO/git/matching-refs/tags/cli-v" --jq '.[].ref | sub("refs/tags/cli-v"; "")' | grep -v -- - | sort -V | tail -1)
+            if [ "$high" = "$V" ]; then flags="--latest"; else flags="--latest=false"; fi
+          fi
+          gh release edit "$GITHUB_REF_NAME" --draft=false $flags
       - name: Push formula to exotel/homebrew-tap
         env:
           TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}

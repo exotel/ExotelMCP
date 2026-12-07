@@ -18,9 +18,15 @@ function onPath(cmd) {
 }
 
 /** Version of the `exotel` on PATH, or '' when it cannot be read. */
-function installedVersion() {
+let installedVersionCache;
+function readInstalledVersion() {
   const r = spawnSync('exotel', ['--version'], { encoding: 'utf8', timeout: 5000, shell: process.platform === 'win32' });
   return r.status === 0 ? String(r.stdout || '').trim() : '';
+}
+/** Memoized: one `exotel --version` per process, however many clients are configured. */
+function installedVersion() {
+  if (installedVersionCache === undefined) installedVersionCache = readInstalledVersion();
+  return installedVersionCache;
 }
 
 function appSupport(...p) {
@@ -131,11 +137,11 @@ function refreshPlan(current, requestedToolsets, installed = installedVersion) {
   const info = relayInfo(current.command, current.args);
   if (!info) return { own: false };
   const own = require('../package.json').version;
-  if (info.pin && cmpVersion(info.pin, own) > 0) return { own: false, newer: info.pin };
+  if (info.pin && cmpVersion(info.pin, own) > 0) return { own: false, newer: info.pin, newerHint: `pinned to newer exotel-cli@${info.pin}` };
   if (info.kind === 'exotel') {
     // The entry runs the installed `exotel`; an older CLI must not move it to its own (older) npx pin.
     const inst = installed();
-    if (inst && cmpVersion(inst, own) > 0) return { own: false, newer: inst };
+    if (inst && cmpVersion(inst, own) > 0) return { own: false, newer: inst, newerHint: `runs the installed exotel ${inst}, newer than this CLI (${own})` };
   }
   return { own: true, toolsets: requestedToolsets ? requestedToolsets : info.toolsets };
 }
@@ -193,7 +199,7 @@ function writeJsonEntry(file, rootKey, name, entryOrMake, { force, dryRun, tools
   const entry = make(plan.own && !force ? plan.toolsets : toolsets);
   if (existed && !force && !legacy && sameCommand(current, entry)) return { file, status: 'exists', hint: 'already up to date' };
   if (existed && !force && !legacy && !plan.own) {
-    return { file, status: 'exists', hint: plan.newer ? `pinned to newer exotel-cli@${plan.newer}; pass --force to replace it` : 'pass --force to replace it' };
+    return { file, status: 'exists', hint: plan.newer ? `${plan.newerHint}; pass --force to replace it` : 'pass --force to replace it' };
   }
   const scrub = legacy ? tokenStrings(cfg[rootKey][name]) : [];
   // Refreshing our own entry keeps what the user added to it (env, disabled, …); --force and legacy replace it whole.
@@ -245,14 +251,6 @@ const CLIENTS = {
       const legacy = exists && carriesToken(got.stdout);
       const cur = exists ? parseClaudeGet(got.stdout) : {};
       const plan = exists && !legacy ? refreshPlan(cur, ctx.toolsets) : { own: false };
-      // On Windows `claude` runs through cmd.exe (shell: true), so user env values could be re-parsed by the shell:
-      // refresh an entry that has env only with --force (the user re-adds the values themselves).
-      if (plan.own && !ctx.force && process.platform === 'win32' && cur.env.length) {
-        return { status: 'exists', hint: `"${ctx.name}" has environment variables; on Windows run with --force and re-add them` };
-      }
-      if (plan.own && !ctx.force && ctx.scopeGiven && cur.scope && cur.scope !== requestedScope(ctx.scope)) {
-        return { status: 'exists', hint: `"${ctx.name}" is registered in ${cur.scope} scope; pass --force to move it to ${requestedScope(ctx.scope)} scope` };
-      }
       const refresh = plan.own && !ctx.force;
       const pc = proxyCommand(refresh ? plan.toolsets : ctx.toolsets);
       // Refreshing our own entry keeps its scope and environment; otherwise the requested scope.
@@ -261,8 +259,16 @@ const CLIENTS = {
       const envArgs = refresh ? cur.env.flatMap((kv) => ['-e', kv]) : [];
       const addArgs = ['mcp', 'add', ctx.name, '--scope', scope, ...envArgs, '--', pc.command, ...pc.args];
       if (exists && !ctx.force && !legacy && sameCommand(cur, pc)) return { status: 'exists', hint: 'already up to date', scope: cur.scope };
+      // On Windows `claude` runs through cmd.exe (shell: true), so user env values could be re-parsed by the shell:
+      // refresh an entry that has env only with --force (the user re-adds the values themselves).
+      if (plan.own && !ctx.force && process.platform === 'win32' && cur.env.length) {
+        return { status: 'exists', hint: `"${ctx.name}" has environment variables; on Windows run with --force and re-add them` };
+      }
+      if (plan.own && !ctx.force && ctx.scopeGiven && cur.scope && cur.scope !== requestedScope(ctx.scope)) {
+        return { status: 'exists', hint: `"${ctx.name}" is registered in ${cur.scope} scope; pass --force to move it to ${requestedScope(ctx.scope)} scope` };
+      }
       if (exists && !ctx.force && !legacy && !plan.own) {
-        const why = plan.newer ? `is pinned to newer exotel-cli@${plan.newer}` : 'is already registered in Claude Code';
+        const why = plan.newer ? plan.newerHint : 'is already registered in Claude Code';
         return { status: 'exists', hint: `"${ctx.name}" ${why}; pass --force to replace it` };
       }
       if (ctx.dryRun) return { command: `claude ${addArgs.join(' ')}`, status: exists ? 'would-replace' : 'would-add' };
@@ -276,12 +282,15 @@ const CLIENTS = {
       if (r.status !== 0) {
         // Never leave the user without a server: put the previous entry back when we know it exactly (our own relay).
         let restored = false;
-        if (exists && !legacy && cur.command && !(process.platform === 'win32' && cur.env.length)) {
+        // Only our own relay is re-created exactly (no spaces in its args, safe through cmd.exe on Windows); for any
+        // other entry, say what was removed so the user can add it back.
+        if (exists && !legacy && isOwnRelay(cur.command, cur.args) && !(process.platform === 'win32' && cur.env.length)) {
           const back = claude(['mcp', 'add', ctx.name, '--scope', cur.scope || scope, ...cur.env.flatMap((kv) => ['-e', kv]), '--', cur.command, ...cur.args]);
           restored = back.status === 0;
         }
         const err = (r.stderr || r.stdout || '').trim().slice(0, 400);
-        return { status: 'error', error: exists && !restored ? `${err} (the previous "${ctx.name}" entry was removed and could not be restored)` : err, ...(exists ? { restored } : {}) };
+        const was = cur.command ? `: ${[cur.command, ...cur.args].join(' ')}` : '';
+        return { status: 'error', error: exists && !restored ? `${err} (the previous "${ctx.name}" entry was removed and not restored${was})` : err, ...(exists ? { restored } : {}) };
       }
       return { status: exists ? 'replaced' : 'added', scope, next: 'Restart Claude Code or run /mcp' };
     },
@@ -340,7 +349,7 @@ const CLIENTS = {
       const block = `${header}\ncommand = ${tomlString(pc.command)}\nargs = [${pc.args.map(tomlString).join(', ')}]\n`;
       if (existed && !ctx.force && !legacy && sameCommand(cur, pc)) return { file, status: 'exists', hint: 'already up to date' };
       if (existed && !ctx.force && !legacy && !own) {
-        return { file, status: 'exists', hint: plan.newer ? `pinned to newer exotel-cli@${plan.newer}; pass --force to replace it` : 'pass --force to replace it' };
+        return { file, status: 'exists', hint: plan.newer ? `${plan.newerHint}; pass --force to replace it` : 'pass --force to replace it' };
       }
       if (ctx.dryRun) return { file, status: existed ? 'would-replace' : 'would-add' };
       let next;

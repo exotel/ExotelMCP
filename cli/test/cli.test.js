@@ -564,7 +564,10 @@ test('refresh guards: semver order, installed exotel newer, explicit other scope
   assert.strictEqual(c('1.0.0-1', '1.0.0-alpha'), -1, 'numeric identifiers sort before alphanumeric');
   const own = require('../package.json').version;
   const entry = { command: 'exotel', args: ['mcp', 'proxy', '--toolsets', 'calls'] };
-  assert.deepStrictEqual(clients.refreshPlan(entry, undefined, () => '99.0.0'), { own: false, newer: '99.0.0' }, 'installed exotel is newer: hands off');
+  const newer = clients.refreshPlan(entry, undefined, () => '99.0.0');
+  assert.strictEqual(newer.own, false, 'installed exotel is newer: hands off');
+  assert.match(newer.newerHint, /installed exotel 99\.0\.0, newer than this CLI/);
+  assert.match(clients.refreshPlan({ command: 'npx', args: ['-y', 'exotel-cli@99.0.0', 'mcp', 'proxy'] }).newerHint, /pinned to newer exotel-cli@99\.0\.0/);
   assert.deepStrictEqual(clients.refreshPlan(entry, undefined, () => own), { own: true, toolsets: 'calls' });
   assert.deepStrictEqual(clients.refreshPlan(entry, undefined, () => ''), { own: true, toolsets: 'calls' }, 'version unknown: refresh');
   const t = clients.parseTomlCommand(['[mcp_servers.exotel]', 'command = "C:\\\\tools\\\\relay\\e"', "args = ['mcp', 'proxy']"]);
