@@ -99,25 +99,11 @@ public class StreamableHttpConfig {
     private com.example.mcp_api.service.RemoteVoicebotTools remoteVoicebotTools;
 
     /**
-     * Built-in tools the voicebot and Tools Server MCP endpoints replace. The federated setup hides them; every other
-     * built-in tool (place_call, call_status, guide, quick create, tenant and corpus create,
-     * bot_create, update_config, list_phone_numbers) stays, as no endpoint serves it.
+     * Built-in tools the voicebot and Tools Server MCP endpoints replace ({@link FederatedToolNames}). The federated
+     * setup hides them; the other built-in tools (place_call, call_status, list_phone_numbers, guide,
+     * tools_server_tenant_create) stay, as no endpoint serves them.
      */
-    static final java.util.Set<String> REPLACED_BY_FEDERATED = java.util.Set.of(
-        "exotel_voicebot_list_all", "exotel_voicebot_get_details", "exotel_voicebot_delete",
-        "exotel_voicebot_bot_versions_list", "exotel_voicebot_bot_version_promote", "exotel_voicebot_bot_traffic_set",
-        "exotel_voicebot_assistant_create", "exotel_voicebot_assistant_get_config",
-        "exotel_voicebot_persona_create", "exotel_voicebot_persona_list", "exotel_voicebot_persona_update",
-        "exotel_voicebot_catalog_llm_models", "exotel_voicebot_catalog_asr_models", "exotel_voicebot_catalog_vad_configs",
-        "exotel_voicebot_tts_list_providers", "exotel_voicebot_tts_list_voices", "exotel_voicebot_conversations_list",
-        "exotel_tools_server_table_list", "exotel_tools_server_table_get", "exotel_tools_server_table_create",
-        "exotel_tools_server_table_update", "exotel_tools_server_table_delete",
-        "exotel_tools_server_table_row_list", "exotel_tools_server_table_row_get", "exotel_tools_server_table_row_create",
-        "exotel_tools_server_table_row_update", "exotel_tools_server_table_row_delete",
-        "exotel_tools_server_tool_list", "exotel_tools_server_tool_get", "exotel_tools_server_tool_create",
-        "exotel_tools_server_tool_update", "exotel_tools_server_tool_version_list", "exotel_tools_server_tool_version_get",
-        "exotel_tools_server_tool_version_create", "exotel_tools_server_tool_version_test",
-        "exotel_tools_server_corpus_list", "exotel_tools_server_corpus_get", "exotel_tools_server_corpus_delete");
+    static final java.util.Set<String> REPLACED_BY_FEDERATED = FederatedToolNames.REPLACEMENTS.keySet();
 
     /** Federated when the legacy flag is not set and the remote-tools service is present. */
     boolean federated() {
@@ -130,7 +116,34 @@ public class StreamableHttpConfig {
      */
     boolean replacedForThisCaller(String toolName) {
         if (!federated() || !REPLACED_BY_FEDERATED.contains(toolName)) return false;
-        return remoteVoicebotTools.serves(toolName.startsWith("exotel_tools_server_") ? "tools-server" : "voicebot");
+        return remoteVoicebotTools.serves(FederatedToolNames.source(toolName));
+    }
+
+    /** The endpoints that serve this caller tools now; empty in the legacy setup. */
+    java.util.Set<String> servedSources() {
+        java.util.Set<String> served = new java.util.HashSet<>();
+        if (federated()) {
+            for (String source : List.of(FederatedToolNames.VOICEBOT, FederatedToolNames.TOOLS_SERVER)) {
+                if (remoteVoicebotTools.serves(source)) served.add(source);
+            }
+        }
+        return served;
+    }
+
+    /** Text written with the built-in tool names, shown with the names of the tools this caller has. */
+    String withThisCallersToolNames(String text, java.util.Set<String> servedSources) {
+        return servedSources.isEmpty() ? text
+                : FederatedToolNames.rename(text, remoteVoicebotTools.prefix(), servedSources);
+    }
+
+    static final String FEDERATED_GUIDE_NOTE = "> Tool names on this page are the ones this account has. "
+            + "The parameters of a tool can differ from the examples here: read the tool's input schema before you call it.\n\n";
+
+    /** A guide page for this caller: its own tool names, and a note that the examples' parameters can differ. */
+    String guideForThisCaller(String markdown) {
+        java.util.Set<String> served = servedSources();
+        if (markdown == null || served.isEmpty()) return markdown;
+        return FEDERATED_GUIDE_NOTE + withThisCallersToolNames(markdown, served);
     }
 
 
@@ -345,6 +358,7 @@ public class StreamableHttpConfig {
     private Map<String, Object> createToolsListResponse(Object id) {
         List<Map<String, Object>> tools = new ArrayList<>();
         java.util.Set<String> toolsets = requestedToolsets();
+        java.util.Set<String> servedSources = servedSources();
         
         for (Object service : toolServices()) {
             Method[] methods = service.getClass().getDeclaredMethods();
@@ -354,7 +368,8 @@ public class StreamableHttpConfig {
                         && inToolsets(toolAnnotation.name(), toolsets)) {
                     Map<String, Object> toolInfo = new HashMap<>();
                     toolInfo.put("name", toolAnnotation.name());
-                    toolInfo.put("description", withGuidePointer(toolAnnotation.name(), toolAnnotation.description()));
+                    toolInfo.put("description", withThisCallersToolNames(
+                            withGuidePointer(toolAnnotation.name(), toolAnnotation.description()), servedSources));
                     
                     // Generate input schema based on method parameters
                     Map<String, Object> inputSchema = new HashMap<>();
@@ -392,7 +407,7 @@ public class StreamableHttpConfig {
 
                         ToolParam toolParam = param.getAnnotation(ToolParam.class);
                         if (toolParam != null && toolParam.description() != null && !toolParam.description().isBlank()) {
-                            property.put("description", toolParam.description());
+                            property.put("description", withThisCallersToolNames(toolParam.description(), servedSources));
                         }
                         
                         properties.put(paramName, property);
@@ -414,9 +429,15 @@ public class StreamableHttpConfig {
         if (federated()) {
             java.util.Set<Object> builtIn = new java.util.HashSet<>();
             tools.forEach(tool -> builtIn.add(tool.get("name")));
+            // An endpoint tool carries the voicebot prefix whichever service it comes from, so the toolserver
+            // toolset is matched on where the tool comes from, not on its name.
+            java.util.Set<String> fromToolsServer = remoteVoicebotTools.namesFrom(FederatedToolNames.TOOLS_SERVER);
             for (Map<String, Object> remote : remoteVoicebotTools.listTools()) {
                 Object name = remote.get("name");
-                if (!builtIn.contains(name) && inToolsets(String.valueOf(name), toolsets)) {
+                boolean wanted = fromToolsServer.contains(name)
+                        ? toolsets.isEmpty() || toolsets.contains("toolserver")
+                        : inToolsets(String.valueOf(name), toolsets);
+                if (!builtIn.contains(name) && wanted) {
                     tools.add(remote);
                 }
             }
@@ -447,8 +468,11 @@ public class StreamableHttpConfig {
             boolean isError = false;
 
             if (isSwitchedOff(toolName)) {
-                Map<String, Object> off = Map.of("type", "text", "text",
-                        toolName + " is switched off on this server. Do not retry it; tell the user this is not available here.");
+                String replacement = toolName != null && replacedForThisCaller(toolName)
+                        ? remoteVoicebotTools.prefix() + FederatedToolNames.REPLACEMENTS.get(toolName) : null;
+                Map<String, Object> off = Map.of("type", "text", "text", replacement != null
+                        ? toolName + " is not offered on this account. Call " + replacement + " instead; its input schema lists the parameters."
+                        : toolName + " is switched off on this server. Do not retry it; tell the user this is not available here.");
                 return Map.of("jsonrpc", "2.0", "id", id, "result", Map.of("content", List.of(off), "isError", true));
             }
 
@@ -517,6 +541,9 @@ public class StreamableHttpConfig {
                         
                         // Invoke the method
                         toolResult = method.invoke(service, methodArgs);
+                        if ("exotel_voicebot_guide".equals(toolName) && toolResult instanceof String page) {
+                            toolResult = guideForThisCaller(page);
+                        }
                         break;
                     }
                 }
@@ -1654,7 +1681,7 @@ public class StreamableHttpConfig {
         if (uri.startsWith(com.example.mcp_api.docs.McpDocsRegistry.URI_PREFIX)) {
             return docsRegistry.find(uri)
                 .map(doc -> createTextResourceContent(doc.uri(), "voicebot-" + doc.topic().replace('/', '-'), doc.title(),
-                    "text/markdown", doc.markdown()))
+                    "text/markdown", guideForThisCaller(doc.markdown())))
                 .orElse(null);
         }
         switch (uri) {

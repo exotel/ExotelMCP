@@ -186,12 +186,14 @@ public class RemoteVoicebotTools {
      * The client for the service endpoints. The pool sizes are set here: the HttpClient defaults (5 per host,
      * 25 in all) would cap each service at a few dozen calls a second. A call that finds the pool full waits
      * at most {@link #POOL_WAIT_MILLIS} and then fails with an error, so a stuck upstream cannot queue every
-     * request behind it.
+     * request behind it. A request is sent once: the HttpClient default would send a POST again after a 503 or
+     * a 429, and a tool call that creates something must not run twice.
      */
     static RestTemplate createRestTemplate(boolean verifySsl, int maxPerHost, int maxTotal) {
         try {
             var httpClient = HttpClients.custom().setConnectionManager(connectionManager(verifySsl, maxPerHost, maxTotal))
                     .disableRedirectHandling()
+                    .disableAutomaticRetries()
                     .addResponseInterceptorFirst(UpstreamRedirectGuard.apacheInterceptor())
                     .build();
             var factory = new HttpComponentsClientHttpRequestFactory(httpClient);
@@ -256,6 +258,22 @@ public class RemoteVoicebotTools {
             }
         }
         return false;
+    }
+
+    /** The names, with the prefix, of the tools the source ("voicebot" or "tools-server") offers this caller now. */
+    public Set<String> namesFrom(String sourceKey) {
+        Set<String> names = new java.util.HashSet<>();
+        for (Source source : sources()) {
+            if (source.key().equals(sourceKey)) {
+                listTools(source).forEach(tool -> names.add(String.valueOf(tool.get("name"))));
+            }
+        }
+        return names;
+    }
+
+    /** The prefix every endpoint tool carries on this server. */
+    public String prefix() {
+        return prefix;
     }
 
     private List<Map<String, Object>> listTools(Source source) {

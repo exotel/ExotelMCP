@@ -17,6 +17,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -38,6 +39,7 @@ class RemoteVoicebotToolsTest {
     private final List<String> authHeaders = new CopyOnWriteArrayList<>();
     private final List<JsonNode> calls = new CopyOnWriteArrayList<>();
     private final AtomicInteger listStatus = new AtomicInteger(200);
+    private final AtomicInteger callStatus = new AtomicInteger(200);
     private HttpServer server;
     private RemoteVoicebotTools remote;
     /** The Tools Server source is off (empty base URL) unless a test sets this on {@code remote}. */
@@ -57,6 +59,7 @@ class RemoteVoicebotToolsTest {
                 answer = TOOLS;
             } else {
                 calls.add(request.path("params"));
+                status = callStatus.get();
                 answer = "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"ok\"}],\"isError\":false}}";
             }
             byte[] bytes = answer.getBytes(StandardCharsets.UTF_8);
@@ -203,6 +206,25 @@ class RemoteVoicebotToolsTest {
         assertEquals(false, result.get("isError"));
         assertEquals("list_voicebots", calls.get(0).path("name").asText());
         assertEquals(5, calls.get(0).path("arguments").path("limit").asInt());
+    }
+
+    @Test
+    void aRefusedCallIsSentOnce() {
+        remote.readOnly = false;
+        for (int status : new int[] {503, 429}) {
+            calls.clear();
+            callStatus.set(status);
+            remote.callTool("exotel_voicebot_create_persona", Map.of("name", "p"));
+            assertEquals(1, calls.size(), "a write is not sent again after HTTP " + status);
+        }
+    }
+
+    @Test
+    void namesFromListsOneSourcesTools() {
+        remote.readOnly = false;
+        assertEquals(Set.of("exotel_voicebot_list_voicebots", "exotel_voicebot_create_persona", "exotel_voicebot_no_hint"),
+                remote.namesFrom("voicebot"));
+        assertEquals(Set.of(), remote.namesFrom("tools-server"), "a source that is off offers nothing");
     }
 
     @Test

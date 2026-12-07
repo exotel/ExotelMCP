@@ -68,6 +68,8 @@ class FederationFlagTest {
         when(remote.callTool(eq("exotel_voicebot_list_voicebots"), anyMap())).thenReturn(
                 Map.of("content", List.of(Map.of("type", "text", "text", "[]")), "isError", false));
         when(remote.serves(any())).thenReturn(true);
+        when(remote.prefix()).thenReturn("exotel_voicebot_");
+        when(remote.namesFrom("tools-server")).thenReturn(Set.of("exotel_voicebot_list_tables"));
         ReflectionTestUtils.setField(config, "remoteVoicebotTools", remote);
     }
 
@@ -77,7 +79,9 @@ class FederationFlagTest {
         assertEquals(49, builtIn.size(), "built-in voicebot and Tools Server tools on main");
         assertTrue(builtIn.containsAll(StreamableHttpConfig.REPLACED_BY_FEDERATED),
                 "a replaced name that is not a built-in tool: " + diff(StreamableHttpConfig.REPLACED_BY_FEDERATED, builtIn));
-        assertEquals(38, StreamableHttpConfig.REPLACED_BY_FEDERATED.size());
+        assertEquals(44, StreamableHttpConfig.REPLACED_BY_FEDERATED.size());
+        assertEquals(Set.of("exotel_voicebot_place_call", "exotel_voicebot_call_status", "exotel_voicebot_list_phone_numbers",
+                "exotel_voicebot_guide", "exotel_tools_server_tenant_create"), kept());
     }
 
     @Test
@@ -88,17 +92,40 @@ class FederationFlagTest {
         }
         assertTrue(tools.containsAll(Set.of("exotel_voicebot_list_voicebots", "exotel_voicebot_list_tables")), "endpoint tools offered");
         assertTrue(tools.containsAll(kept()), "built-in tools no endpoint replaces stay: " + diff(kept(), tools));
-        for (String must : List.of("exotel_voicebot_place_call", "exotel_voicebot_call_status", "exotel_voicebot_guide",
-                "exotel_tools_server_corpus_create", "exotel_tools_server_tenant_create")) {
-            assertTrue(tools.contains(must), must);
-        }
         assertTrue(otherProducts(tools) > 0, "other products' tools stay");
 
         Map<String, Object> answer = call("exotel_voicebot_list_voicebots");
         assertEquals(false, answer.get("isError"));
         Map<String, Object> hidden = call("exotel_voicebot_list_all");
         assertEquals(true, hidden.get("isError"));
-        assertTrue(text(hidden).contains("is switched off on this server"), text(hidden));
+        assertTrue(text(hidden).contains("Call exotel_voicebot_list_voicebots instead"), text(hidden));
+    }
+
+    @Test
+    void theToolserverToolsetTakesTheToolsServerEndpointTools() {
+        assertEquals(Set.of("exotel_voicebot_list_tables"), endpointTools(listedWith("toolserver")));
+        assertEquals(Set.of("exotel_voicebot_list_voicebots"), endpointTools(listedWith("voicebot")));
+        assertEquals(Set.of(), endpointTools(listedWith("cqa")));
+    }
+
+    @Test
+    void descriptionsAndGuidePagesShowTheCallersToolNames() {
+        String placeCall = description("exotel_voicebot_place_call");
+        assertTrue(placeCall.contains("exotel_voicebot_list_voicebots"), placeCall);
+        assertFalse(placeCall.contains("exotel_voicebot_list_all"), placeCall);
+
+        String page = "Call exotel_voicebot_list_all, then `tool_create`. exotel_voicebot_place_call stays.";
+        when(((VoiceBotGuideTools) ReflectionTestUtils.getField(config, "voiceBotGuideTools")).guide(any())).thenReturn(page);
+        String federated = text(call("exotel_voicebot_guide"));
+        assertTrue(federated.startsWith(StreamableHttpConfig.FEDERATED_GUIDE_NOTE), federated);
+        assertTrue(federated.endsWith("Call exotel_voicebot_list_voicebots, then `create_tool`. exotel_voicebot_place_call stays."), federated);
+
+        when(remote.serves("tools-server")).thenReturn(false);
+        assertTrue(text(call("exotel_voicebot_guide")).endsWith("Call exotel_voicebot_list_voicebots, then `tool_create`. exotel_voicebot_place_call stays."));
+
+        ReflectionTestUtils.setField(config, "legacyVoicebotTools", true);
+        assertEquals(page, text(call("exotel_voicebot_guide")), "the legacy setup shows the page as written");
+        assertTrue(description("exotel_voicebot_place_call").contains("exotel_voicebot_list_all"));
     }
 
     @Test
@@ -180,6 +207,29 @@ class FederationFlagTest {
         Set<String> out = new TreeSet<>(a);
         out.removeAll(b);
         return out;
+    }
+
+    private Set<String> listedWith(String toolsets) {
+        org.springframework.mock.web.MockHttpServletRequest request = new org.springframework.mock.web.MockHttpServletRequest();
+        request.setParameter("toolsets", toolsets);
+        org.springframework.web.context.request.RequestContextHolder.setRequestAttributes(
+                new org.springframework.web.context.request.ServletRequestAttributes(request));
+        try {
+            return listed();
+        } finally {
+            org.springframework.web.context.request.RequestContextHolder.resetRequestAttributes();
+        }
+    }
+
+    private static Set<String> endpointTools(Set<String> tools) {
+        return intersection(tools, Set.of("exotel_voicebot_list_voicebots", "exotel_voicebot_list_tables"));
+    }
+
+    @SuppressWarnings("unchecked")
+    private String description(String tool) {
+        Map<String, Object> response = ReflectionTestUtils.invokeMethod(config, "createToolsListResponse", (Object) 1);
+        List<Map<String, Object>> tools = (List<Map<String, Object>>) ((Map<String, Object>) response.get("result")).get("tools");
+        return tools.stream().filter(t -> tool.equals(t.get("name"))).map(t -> (String) t.get("description")).findFirst().orElseThrow();
     }
 
     @SuppressWarnings("unchecked")
