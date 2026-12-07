@@ -193,7 +193,7 @@ async function cmdMcp(sub, flags) {
     requireAuth(); // the relay reads these credentials at run time; nothing is copied into client configs
     const ids = clients.resolveClients(flags.client);
     if (!ids.length) throw new CliError('No supported agent clients detected. Pass --client claude-code|cursor|codex|vscode|windsurf|claude-desktop.', EXIT.USAGE);
-    const results = clients.install(ids, { url: serverUrl(), scope: flags.scope || 'user', force: !!flags.force, dryRun: !!flags['dry-run'], toolsets: flags.toolsets });
+    const results = clients.install(ids, { url: serverUrl(), scope: flags.scope, force: !!flags.force, dryRun: !!flags['dry-run'], toolsets: flags.toolsets });
     out({ results }, () => results.map((r) => `${r.client.padEnd(15)} ${r.status}${r.file ? `  ${r.file}` : ''}${r.hint ? `  (${r.hint})` : ''}${r.error ? `  ${r.error}` : ''}${r.next && /added|replaced/.test(r.status) ? `\n${''.padEnd(16)}→ ${r.next}` : ''}`).join('\n'));
     if (results.some((r) => r.status === 'error')) process.exitCode = EXIT.ERROR;
     return results;
@@ -486,7 +486,7 @@ async function cmdInit(flags) {
   steps.credentials = { source: c.source, products: creds.products(c.auth) };
   if (!flags['no-mcp']) {
     const ids = clients.resolveClients(flags.client);
-    steps.mcp = ids.length ? clients.install(ids, { url: serverUrl(), scope: flags.scope || 'user', force: !!flags.force, dryRun: !!flags['dry-run'], toolsets: flags.toolsets }) : [];
+    steps.mcp = ids.length ? clients.install(ids, { url: serverUrl(), scope: flags.scope, force: !!flags.force, dryRun: !!flags['dry-run'], toolsets: flags.toolsets }) : [];
   }
   if (!flags['no-skills']) {
     const agents = skills.resolveAgents(flags.agent);

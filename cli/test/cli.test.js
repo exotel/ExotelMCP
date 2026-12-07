@@ -554,3 +554,39 @@ test('claude code: dry-run tells the truth; a failed add after remove puts the o
     process.env.PATH = prevPath;
   }
 });
+
+test('refresh guards: semver order, installed exotel newer, explicit other scope, undecodable TOML', { skip: false }, () => {
+  const c = clients.cmpVersion;
+  assert.strictEqual(c('0.3.0-beta.10', '0.3.0-beta.2'), 1);
+  assert.strictEqual(c('1.0.0-rc.1', '1.0.0'), -1);
+  assert.strictEqual(c('0.2.1+build.5', '0.2.1'), 0);
+  assert.strictEqual(c('1.0.0-alpha', '1.0.0-alpha.1'), -1);
+  assert.strictEqual(c('1.0.0-1', '1.0.0-alpha'), -1, 'numeric identifiers sort before alphanumeric');
+  const own = require('../package.json').version;
+  const entry = { command: 'exotel', args: ['mcp', 'proxy', '--toolsets', 'calls'] };
+  assert.deepStrictEqual(clients.refreshPlan(entry, undefined, () => '99.0.0'), { own: false, newer: '99.0.0' }, 'installed exotel is newer: hands off');
+  assert.deepStrictEqual(clients.refreshPlan(entry, undefined, () => own), { own: true, toolsets: 'calls' });
+  assert.deepStrictEqual(clients.refreshPlan(entry, undefined, () => ''), { own: true, toolsets: 'calls' }, 'version unknown: refresh');
+  const t = clients.parseTomlCommand(['[mcp_servers.exotel]', 'command = "C:\\\\tools\\\\relay\\e"', "args = ['mcp', 'proxy']"]);
+  assert.ok(!clients.isOwnRelay(t.command, t.args), 'undecodable TOML string: not ours, no throw');
+});
+
+test('claude code: an explicit --scope different from where the entry lives is not moved without --force', { skip: process.platform === 'win32' }, () => {
+  const bin = tmp();
+  const log = path.join(bin, 'calls.log');
+  fs.writeFileSync(path.join(bin, 'claude'), `#!/bin/sh\necho "$@" >> '${log}'\nif [ "$2" = get ]; then\ncat <<'OUT'\nexotel:\n  Scope: User config\n  Command: npx\n  Args: -y exotel-cli mcp proxy\nOUT\nexit 0\nfi\nexit 0\n`, { mode: 0o755 });
+  const prevPath = process.env.PATH;
+  process.env.PATH = [bin, '/bin', '/usr/bin'].join(path.delimiter);
+  try {
+    fs.writeFileSync(log, '');
+    let [r] = clients.install(['claude-code'], { url: 'https://mcp.exotel.com/mcp', scope: 'project' });
+    assert.strictEqual(r.status, 'exists');
+    assert.match(r.hint, /user scope; pass --force to move it to project scope/);
+    assert.doesNotMatch(fs.readFileSync(log, 'utf8'), /mcp (add|remove)/);
+    [r] = clients.install(['claude-code'], { url: 'https://mcp.exotel.com/mcp' });
+    assert.strictEqual(r.status, 'replaced', 'no --scope: refreshed where it lives');
+    assert.match(fs.readFileSync(log, 'utf8'), /mcp add exotel --scope user /);
+  } finally {
+    process.env.PATH = prevPath;
+  }
+});

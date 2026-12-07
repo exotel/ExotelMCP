@@ -68,7 +68,7 @@ jobs:
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
           name: exotel-${{ matrix.target }}
-          retention-days: 1   # build-only copies; the release assets are the published ones
+          retention-days: 7   # build-only copies (the release assets are the published ones); covers an approval wait
           path: |
             cli/dist/exotel-*.tar.gz
             cli/dist/exotel-*.tar.gz.sha256
@@ -155,7 +155,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-        run: gh release edit "$GITHUB_REF_NAME" --draft=false --latest
+        run: gh release edit "$GITHUB_REF_NAME" --draft=false   # GitHub picks "Latest" by version and date
       - name: Push formula to exotel/homebrew-tap
         env:
           TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}

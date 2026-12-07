@@ -91,21 +91,35 @@ function relayInfo(command, args) {
     rest = a.slice(i + 1);
   } else return null;
   if (rest[0] !== 'mcp' || rest[1] !== 'proxy') return null;
-  if (rest.length === 2) return { pin, toolsets: '' };
-  if (rest.length === 4 && rest[2] === '--toolsets') return { pin, toolsets: rest[3] };
+  const kind = cmd;
+  if (rest.length === 2) return { kind, pin, toolsets: '' };
+  if (rest.length === 4 && rest[2] === '--toolsets') return { kind, pin, toolsets: rest[3] };
   return null;
 }
 const isOwnRelay = (command, args) => relayInfo(command, args) !== null;
+const requestedScope = (s) => (s === 'project' ? 'project' : s === 'local' ? 'local' : 'user');
 
-/** -1 / 0 / 1 for dotted numeric versions (pre-release suffixes count as lower than the release). */
+/** Semver precedence: -1 / 0 / 1. Build metadata (+…) is ignored; pre-release identifiers compare per semver. */
 function cmpVersion(a, b) {
-  const parse = (v) => { const [core, pre] = String(v).split('-'); return { n: core.split('.').map((x) => Number(x) || 0), pre: pre || null }; };
+  const parse = (v) => {
+    const noBuild = String(v).split('+')[0];
+    const i = noBuild.indexOf('-');
+    const core = (i < 0 ? noBuild : noBuild.slice(0, i)).split('.').map((x) => Number(x) || 0);
+    const pre = i < 0 ? [] : noBuild.slice(i + 1).split('.');
+    return { core, pre };
+  };
   const x = parse(a); const y = parse(b);
-  for (let i = 0; i < 3; i += 1) if ((x.n[i] || 0) !== (y.n[i] || 0)) return (x.n[i] || 0) < (y.n[i] || 0) ? -1 : 1;
-  if (x.pre === y.pre) return 0;
-  if (x.pre === null) return 1;
-  if (y.pre === null) return -1;
-  return x.pre < y.pre ? -1 : 1;
+  for (let k = 0; k < 3; k += 1) if ((x.core[k] || 0) !== (y.core[k] || 0)) return (x.core[k] || 0) < (y.core[k] || 0) ? -1 : 1;
+  if (!x.pre.length || !y.pre.length) return x.pre.length === y.pre.length ? 0 : (x.pre.length ? -1 : 1);
+  for (let k = 0; k < Math.max(x.pre.length, y.pre.length); k += 1) {
+    const p = x.pre[k]; const q = y.pre[k];
+    if (p === undefined) return -1;
+    if (q === undefined) return 1;
+    const pn = /^\d+$/.test(p); const qn = /^\d+$/.test(q);
+    if (pn && qn) { if (Number(p) !== Number(q)) return Number(p) < Number(q) ? -1 : 1; } else if (pn !== qn) return pn ? -1 : 1;
+    else if (p !== q) return p < q ? -1 : 1;
+  }
+  return 0;
 }
 
 /**
@@ -113,11 +127,16 @@ function cmpVersion(a, b) {
  * Only our own relay, never pinned to a newer exotel-cli than this one (no silent downgrade), and the user's
  * --toolsets choice is kept unless they pass a new one.
  */
-function refreshPlan(current, requestedToolsets) {
+function refreshPlan(current, requestedToolsets, installed = installedVersion) {
   const info = relayInfo(current.command, current.args);
   if (!info) return { own: false };
   const own = require('../package.json').version;
   if (info.pin && cmpVersion(info.pin, own) > 0) return { own: false, newer: info.pin };
+  if (info.kind === 'exotel') {
+    // The entry runs the installed `exotel`; an older CLI must not move it to its own (older) npx pin.
+    const inst = installed();
+    if (inst && cmpVersion(inst, own) > 0) return { own: false, newer: inst };
+  }
   return { own: true, toolsets: requestedToolsets ? requestedToolsets : info.toolsets };
 }
 
@@ -150,7 +169,8 @@ function parseClaudeGet(text) {
 
 /** command / args of a Codex [mcp_servers.x] block (single-line values, as this CLI writes them). */
 function parseTomlCommand(blockLines) {
-  const unq = (t) => (t.startsWith("'") ? t.slice(1, -1) : JSON.parse(t));
+  // Basic strings are decoded with JSON rules; a TOML escape JSON lacks (\\e, \\U…) makes the value unknown → not ours.
+  const unq = (t) => { if (t.startsWith("'")) return t.slice(1, -1); try { return JSON.parse(t); } catch { return '\u0000'; } };
   const STR = /'[^']*'|"(?:[^"\\]|\\.)*"/g;
   const out = { command: undefined, args: [] };
   for (const l of blockLines) {
@@ -230,10 +250,13 @@ const CLIENTS = {
       if (plan.own && !ctx.force && process.platform === 'win32' && cur.env.length) {
         return { status: 'exists', hint: `"${ctx.name}" has environment variables; on Windows run with --force and re-add them` };
       }
+      if (plan.own && !ctx.force && ctx.scopeGiven && cur.scope && cur.scope !== requestedScope(ctx.scope)) {
+        return { status: 'exists', hint: `"${ctx.name}" is registered in ${cur.scope} scope; pass --force to move it to ${requestedScope(ctx.scope)} scope` };
+      }
       const refresh = plan.own && !ctx.force;
       const pc = proxyCommand(refresh ? plan.toolsets : ctx.toolsets);
       // Refreshing our own entry keeps its scope and environment; otherwise the requested scope.
-      const requested = ctx.scope === 'project' ? 'project' : ctx.scope === 'local' ? 'local' : 'user';
+      const requested = requestedScope(ctx.scope);
       const scope = refresh && cur.scope ? cur.scope : requested;
       const envArgs = refresh ? cur.env.flatMap((kv) => ['-e', kv]) : [];
       const addArgs = ['mcp', 'add', ctx.name, '--scope', scope, ...envArgs, '--', pc.command, ...pc.args];
@@ -357,8 +380,9 @@ function resolveClients(spec) {
   return list;
 }
 
-function install(clientIds, { url, name = 'exotel', scope = 'user', force = false, dryRun = false, toolsets }) {
-  const ctx = { url, name, scope, force, dryRun, toolsets };
+function install(clientIds, { url, name = 'exotel', scope, force = false, dryRun = false, toolsets }) {
+  // scope stays undefined unless --scope was given, so a refresh can tell 'keep where it is' from 'move it'.
+  const ctx = { url, name, scope: scope || 'user', scopeGiven: !!scope, force, dryRun, toolsets };
   return clientIds.map((id) => {
     try {
       return { client: id, ...CLIENTS[id].install(ctx) };
@@ -438,4 +462,4 @@ function uninstall({ name = 'exotel', secrets = [] } = {}) {
   return changed;
 }
 
-module.exports = { CLIENTS, detectClients, resolveClients, install, uninstall, configFiles, proxyCommand, tomlString, normToolsets, TOOLSETS, writeJsonEntry, isOwnRelay, relayInfo, cmpVersion, parseClaudeGet, parseTomlCommand };
+module.exports = { CLIENTS, detectClients, resolveClients, install, uninstall, configFiles, proxyCommand, tomlString, normToolsets, TOOLSETS, writeJsonEntry, isOwnRelay, relayInfo, refreshPlan, cmpVersion, parseClaudeGet, parseTomlCommand };
