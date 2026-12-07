@@ -3,11 +3,14 @@
 # Trigger: after the version bump is merged, tag that commit on main with cli-v<version> (matching
 # cli/package.json):  git checkout main && git pull && git tag cli-v0.2.0 && git push origin cli-v0.2.0
 # Releases are made only here, only from commits on main; nobody publishes from a laptop.
+# Order: binaries -> GitHub release as a DRAFT -> npm (needs a reviewer's approval) -> the release is made public and
+# the Homebrew formula pushed. Nothing is public until a reviewer approves the npm environment.
 # npm: Trusted Publishing (OIDC). npmjs.com → exotel-cli → Settings → Trusted publisher → GitHub Actions:
-#   exotel / ExotelMCP / cli-release.yml. No npm token is stored anywhere; provenance is added automatically.
+#   exotel / ExotelMCP / cli-release.yml, environment npm. No npm token is stored anywhere; provenance is automatic.
 # Secrets:
 #   HOMEBREW_TAP_TOKEN  optional: write access to exotel/homebrew-tap → the formula is pushed there
 name: cli-release
+run-name: Exotel CLI release ${{ github.ref_name }}
 
 on:
   push:
@@ -20,9 +23,10 @@ jobs:
   from-main:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           fetch-depth: 0
+          persist-credentials: false
       - name: The tagged commit must be on main
         run: |
           git fetch origin main
@@ -49,18 +53,22 @@ jobs:
       run:
         working-directory: cli
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
           node-version: '26'   # --build-sea needs Node >= 25.5
+          package-manager-cache: false
       - name: Tag matches package.json
         shell: bash
         run: test "cli-v$(node -p "require('./package.json').version")" = "${GITHUB_REF_NAME}"
       - run: npm test
       - run: node scripts/build-binary.js
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
           name: exotel-${{ matrix.target }}
+          retention-days: 7   # build-only copies (the release assets are the published ones); covers an approval wait
           path: |
             cli/dist/exotel-*.tar.gz
             cli/dist/exotel-*.tar.gz.sha256
@@ -68,57 +76,111 @@ jobs:
             cli/dist/exotel-*.zip.sha256
 
   release:
+    # A draft only: it becomes public in `publish`, after npm (which needs a reviewer) succeeds.
     needs: binaries
     runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
           node-version: '26'
-      - uses: actions/download-artifact@v4
+          package-manager-cache: false
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
         with:
           path: artifacts
           merge-multiple: true
       - name: Homebrew formula
         run: node cli/scripts/homebrew-formula.js artifacts
-      - name: GitHub release
+      - name: GitHub release (draft)
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" artifacts/* \
+          # A re-run must not add a second draft for the same tag, and must never touch a published release.
+          state=$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft 2>/dev/null || echo none)
+          if [ "$state" = "false" ]; then
+            V="${GITHUB_REF_NAME#cli-v}"
+            if [ "$(npm view "exotel-cli@$V" version 2>/dev/null)" = "$V" ]; then
+              echo "$GITHUB_REF_NAME is already public and on npm (a re-run after publish): nothing to rebuild"
+              exit 0
+            fi
+            echo "::error::Release $GITHUB_REF_NAME is already published. Bump the version and tag again."
+            exit 1
+          elif [ "$state" = "true" ]; then
+            gh release upload "$GITHUB_REF_NAME" artifacts/* --clobber
+            exit 0
+          fi
+          gh release create "$GITHUB_REF_NAME" artifacts/* --draft --verify-tag \
             --title "Exotel CLI ${GITHUB_REF_NAME#cli-v}" \
             --notes "Install: \`brew install exotel/tap/exotel\`, \`npm install -g exotel-cli\`, or download the binary for your platform below (no Node.js needed). Checksums: *.sha256."
-      - name: Push formula to exotel/homebrew-tap
-        env:
-          TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
-        if: env.TAP_TOKEN != ''
-        run: |
-          git clone "https://x-access-token:${TAP_TOKEN}@github.com/exotel/homebrew-tap.git" tap
-          mkdir -p tap/Formula && cp artifacts/exotel.rb tap/Formula/exotel.rb
-          cd tap
-          git config user.name "exotel-cli release" && git config user.email "noreply@exotel.com"
-          git add Formula/exotel.rb && git commit -m "exotel ${GITHUB_REF_NAME#cli-v}" && git push
 
   npm:
-    # After the GitHub release, so npm never has a version without its release and binaries.
+    # Protected environment: required reviewers in Settings -> Environments -> npm, deployments limited to cli-v*
+    # tags, and the same environment named in the npm Trusted Publisher, so a pushed tag alone cannot publish.
     needs: release
     runs-on: ubuntu-24.04
-    # Protected environment: add required reviewers in Settings -> Environments -> npm, and name the same
-    # environment in the npm Trusted Publisher settings, so a pushed tag alone cannot publish.
     environment: npm
     permissions:
       contents: read
       id-token: write   # Trusted Publishing: GitHub proves to npm which repo and workflow is publishing
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
           node-version: '24'
           registry-url: 'https://registry.npmjs.org'
-      - name: npm 11.5.1 or later (needed for Trusted Publishing)
-        run: npm install -g npm@^11.5.1 && npm --version
+          package-manager-cache: false
+      - name: npm 11.21.3 (exact; Trusted Publishing needs 11.5.1 or later)
+        run: npm install -g npm@11.21.3 && npm --version
       - name: npm publish (Trusted Publishing, provenance automatic)
         working-directory: cli
-        run: npm publish --access public
+        run: |
+          V=$(node -p "require('./package.json').version")
+          # "Re-run all jobs" after npm succeeded must still reach `publish`: skip a version npm already has.
+          if [ "$(npm view "exotel-cli@$V" version 2>/dev/null)" = "$V" ]; then
+            echo "exotel-cli@$V is already on npm; nothing to publish"
+            exit 0
+          fi
+          npm publish --access public
+
+  publish:
+    # Only after npm succeeded: make the GitHub release public, then push the Homebrew formula (its URLs point at
+    # the release assets, which are not downloadable while the release is a draft).
+    needs: npm
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Make the GitHub release public
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          # Publishing a draft marks it Latest by default: only the highest stable cli-v* version may take it.
+          V="${GITHUB_REF_NAME#cli-v}"
+          if [ "${V#*-}" != "$V" ]; then
+            flags="--prerelease --latest=false"
+          else
+            high=$(gh api "repos/$GH_REPO/git/matching-refs/tags/cli-v" --jq '.[].ref | sub("refs/tags/cli-v"; "")' | grep -v -- - | sort -V | tail -1)
+            if [ "$high" = "$V" ]; then flags="--latest"; else flags="--latest=false"; fi
+          fi
+          gh release edit "$GITHUB_REF_NAME" --draft=false $flags
+      - name: Push formula to exotel/homebrew-tap
+        env:
+          TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        if: env.TAP_TOKEN != ''
+        run: |
+          gh release download "$GITHUB_REF_NAME" --pattern exotel.rb --dir formula
+          git clone "https://x-access-token:${TAP_TOKEN}@github.com/exotel/homebrew-tap.git" tap
+          mkdir -p tap/Formula && cp formula/exotel.rb tap/Formula/exotel.rb
+          cd tap
+          git config user.name "exotel-cli release" && git config user.email "noreply@exotel.com"
+          git add Formula/exotel.rb
+          git diff --cached --quiet || { git commit -m "exotel ${GITHUB_REF_NAME#cli-v}" && git push; }

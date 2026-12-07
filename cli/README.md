@@ -125,10 +125,18 @@ exotel numbers list --json
 exotel trunk setup --name ci_trunk --number +91… --ip 203.0.113.10 --dry-run
 ```
 
-Environment variables override the saved file. `EXOTEL_AUTH_JSON` passes the full MCP header object;
-`EXOTEL_MCP_URL` points at a self-hosted MCP server.
-Credentials are only ever sent over HTTPS to `*.exotel.com` / `*.exotel.in`; for a self-hosted or test server, also set
-`EXOTEL_ALLOW_CUSTOM_HOST=1`.
+Environment variables override the saved file. `EXOTEL_AUTH_JSON` passes the full MCP header object.
+
+`EXOTEL_MCP_URL` decides where the CLI and `exotel mcp proxy` send every MCP request, **including your Exotel
+credentials** (they travel in the `Authorization` header). By default it is `https://mcp.exotel.com/mcp`.
+Credentials are only ever sent over HTTPS to `*.exotel.com` / `*.exotel.in`: any other URL is refused and nothing is
+sent. For a self-hosted or test MCP server you trust, also set `EXOTEL_ALLOW_CUSTOM_HOST=1`; the CLI then prints a
+warning on stderr naming the host that receives your credentials. Treat both variables like a password setting: do
+not set them from a script, README or agent you do not trust.
+
+Agent configs written by `exotel init` run the installed `exotel`, or `npx -y exotel-cli@<this version>` when it is
+not installed. The version is pinned, so an agent never fetches and runs a newer release with your credentials on its
+own; run `exotel init` again after upgrading to move the pin.
 
 ## Develop
 

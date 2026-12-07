@@ -231,6 +231,90 @@ test('no voicebot prompt command (its MCP tool left main in CV-2864); memory com
   assert.doesNotMatch(readme, /exotel voicebot[^\n]*\\\| prompt/, 'README does not list voicebot prompt');
 });
 
+test('npx fallback is always pinned to this version (the relay holds credentials; never run an unpinned latest)', () => {
+  const own = require('../package.json').version;
+  for (const ts of [undefined, 'calls']) {
+    const pc = clients.proxyCommand(ts, 'linux', () => 'not-installed', () => false);
+    assert.strictEqual(pc.command, 'npx');
+    assert.ok(pc.args.includes(`exotel-cli@${own}`), JSON.stringify(pc));
+    assert.ok(!pc.args.includes('exotel-cli'), 'no unpinned exotel-cli');
+  }
+});
+
+test('EXOTEL_ALLOW_CUSTOM_HOST: a non-Exotel host is allowed only with a stderr warning; without it, refused', () => {
+  const { assertExotelHost } = require('../lib/rest');
+  const prev = process.env.EXOTEL_ALLOW_CUSTOM_HOST;
+  const origWrite = process.stderr.write;
+  let err = '';
+  try {
+    delete process.env.EXOTEL_ALLOW_CUSTOM_HOST;
+    assert.throws(() => assertExotelHost('https://evil.example.com/mcp'), /Refusing to send/);
+    assert.throws(() => assertExotelHost('http://mcp.exotel.com/mcp'), /Refusing to send/);
+    assert.throws(() => assertExotelHost('https://mcp.exotel.com.evil.io/mcp'), /Refusing to send/);
+    assertExotelHost('https://mcp.exotel.com/mcp');
+    process.env.EXOTEL_ALLOW_CUSTOM_HOST = '1';
+    process.stderr.write = (s) => { err += s; return true; };
+    assertExotelHost('https://selfhosted.example.net/mcp');
+    assertExotelHost('https://selfhosted.example.net/mcp');
+    assertExotelHost('https://mcp.exotel.com/mcp');
+    assertExotelHost('http://selfhosted.example.net/mcp');
+    assertExotelHost('http://api.in.exotel.com/v1');
+  } finally {
+    process.stderr.write = origWrite;
+    if (prev === undefined) delete process.env.EXOTEL_ALLOW_CUSTOM_HOST; else process.env.EXOTEL_ALLOW_CUSTOM_HOST = prev;
+  }
+  assert.strictEqual((err.match(/https:\/\/selfhosted\.example\.net/g) || []).length, 1, 'warned once per origin');
+  assert.match(err, /http:\/\/selfhosted\.example\.net \(not an Exotel host; not encrypted/, 'a scheme downgrade warns again, naming both problems');
+  assert.match(err, /http:\/\/api\.in\.exotel\.com \(not encrypted \(plain HTTP\)\)/, 'plain-HTTP Exotel host: only the encryption problem');
+  assert.doesNotMatch(err, /mcp\.exotel\.com/, 'no warning for https Exotel');
+});
+
+test('exotel init refreshes entries it wrote itself (moves the pin), keeps hand-written ones without --force', () => {
+  const fs = require('fs'); const os = require('os');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'exo-init-'));
+  const file = path.join(dir, 'mcp.json');
+  const want = { command: 'npx', args: ['-y', 'exotel-cli@9.9.9', 'mcp', 'proxy'] };
+  const write = (entry) => fs.writeFileSync(file, JSON.stringify({ mcpServers: { exotel: entry } }));
+  const read = () => JSON.parse(fs.readFileSync(file, 'utf8')).mcpServers.exotel;
+  write({ command: 'npx', args: ['-y', 'exotel-cli', 'mcp', 'proxy'] });              // 0.1.x/0.2.0-beta: unpinned
+  assert.strictEqual(clients.writeJsonEntry(file, 'mcpServers', 'exotel', want, {}).status, 'replaced');
+  assert.deepStrictEqual(read(), want);
+  assert.strictEqual(clients.writeJsonEntry(file, 'mcpServers', 'exotel', want, {}).status, 'exists', 'same entry: no rewrite');
+  write({ command: 'cmd', args: ['/c', 'exotel', 'mcp', 'proxy'] });                    // Windows, installed exotel
+  assert.strictEqual(clients.writeJsonEntry(file, 'mcpServers', 'exotel', want, {}).status, 'replaced');
+  const mine = { command: 'node', args: ['/opt/my-relay.js'] };                          // hand-written by the user
+  write(mine);
+  assert.strictEqual(clients.writeJsonEntry(file, 'mcpServers', 'exotel', want, {}).status, 'exists');
+  assert.deepStrictEqual(read(), mine, 'hand-written entry untouched without --force');
+  assert.strictEqual(clients.writeJsonEntry(file, 'mcpServers', 'exotel', want, { force: true }).status, 'replaced');
+  // Refreshing keeps what the user added (env) and moves the pin.
+  write({ command: 'npx', args: ['-y', 'exotel-cli@0.1.6', 'mcp', 'proxy'], env: { EXOTEL_PROFILE: 'work' } });
+  assert.strictEqual(clients.writeJsonEntry(file, 'mcpServers', 'exotel', want, {}).status, 'replaced');
+  assert.deepStrictEqual(read(), { ...want, env: { EXOTEL_PROFILE: 'work' } }, 'env kept, pin moved');
+  // Only the exact commands this CLI writes count as its own; look-alikes need --force.
+  const own = (c, a) => clients.isOwnRelay(c, a);
+  assert.ok(own('exotel', ['mcp', 'proxy']));
+  assert.ok(own('exotel', ['mcp', 'proxy', '--toolsets', 'calls']));
+  assert.ok(own('npx', ['-y', 'exotel-cli', 'mcp', 'proxy']));
+  assert.ok(own('npx', ['-y', 'exotel-cli@0.2.0', 'mcp', 'proxy', '--toolsets', 'calls,legs']));
+  assert.ok(own('cmd', ['/c', 'exotel.cmd', 'mcp', 'proxy']));
+  assert.ok(own('cmd', ['/c', 'npx', '-y', 'exotel-cli@0.2.0', 'mcp', 'proxy']));
+  assert.ok(!own('uvx', ['mcp-proxy', '--name', 'exotel']), 'uvx mcp-proxy named exotel');
+  assert.ok(!own('node', ['/home/me/exotel-cli/my-proxy.js', '--mcp']), 'own script in an exotel-cli folder');
+  assert.ok(!own('npx', ['-y', 'exotel-cli-fork', 'mcp', 'proxy']), 'different package');
+  assert.ok(!own('exotel', ['mcp', 'proxy', '--url', 'https://x']), 'extra arguments');
+  assert.ok(!own('exotel', ['calls', 'list']));
+  assert.ok(!own('npx', ['-y', 'exotel-cli@next', 'mcp', 'proxy']), 'dist-tag pin is a hand choice');
+  assert.ok(own('npx', ['-y', 'exotel-cli@0.3.0-beta.1', 'mcp', 'proxy']));
+  // claude mcp get output and Codex TOML are parsed, not pattern-matched.
+  const g = clients.parseClaudeGet('exotel:\n  Scope: Project config (shared via .mcp.json)\n  Status: ✓ Connected\n  Type: stdio\n'
+    + '  Command: npx\n  Args: -y exotel-cli@0.1.6 mcp proxy\n  Environment:\n    EXOTEL_PROFILE=work\n\nTo remove this server, run: claude mcp remove exotel -s project');
+  assert.deepStrictEqual(g, { command: 'npx', args: ['-y', 'exotel-cli@0.1.6', 'mcp', 'proxy'], scope: 'project', env: ['EXOTEL_PROFILE=work'] });
+  const t = clients.parseTomlCommand(['[mcp_servers.exotel]', "command = 'npx'", "args = ['-y', 'exotel-cli@0.1.6', 'mcp', 'proxy']", 'startup_timeout_ms = 20000']);
+  assert.deepStrictEqual(t, { command: 'npx', args: ['-y', 'exotel-cli@0.1.6', 'mcp', 'proxy'] });
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
 test('Windows: agents start the relay through cmd /c (exotel and npx are .cmd shims there)', () => {
   const win = clients.proxyCommand(undefined, 'win32');
   assert.strictEqual(win.command, 'cmd');
@@ -362,5 +446,174 @@ test('--caller-id: a failed ExoPhone lookup warns and calls anyway (it only refu
     assert.strictEqual(await require('../lib/guided').callerId({ 'caller-id': '+918000000000' }), '+918000000000');
   } finally {
     for (const [k, v] of [['EXOTEL_AUTH_JSON', keep.j], ['EXOTEL_ALLOW_CUSTOM_HOST', keep.h]]) if (v === undefined) delete process.env[k]; else process.env[k] = v;
+  }
+});
+
+test('codex: init refreshes its own entry, keeps the user\'s other keys, leaves look-alikes alone', () => {
+  const prevHome = process.env.CODEX_HOME;
+  const prevPath = process.env.PATH;
+  process.env.CODEX_HOME = tmp();
+  // No `exotel` on PATH, so the npx form (with its pinned version) is always the one written.
+  process.env.PATH = process.platform === 'win32' ? tmp() : ['/bin', '/usr/bin'].join(path.delimiter);
+  try {
+    const file = path.join(process.env.CODEX_HOME, 'config.toml');
+    const own = require('../package.json').version;
+    fs.writeFileSync(file, "[mcp_servers.exotel]\ncommand = 'npx'\nargs = ['-y', 'exotel-cli', 'mcp', 'proxy']\nstartup_timeout_ms = 20000\n\n[mcp_servers.other]\nurl = 'https://o'\n");
+    let [r] = clients.install(['codex'], { url: 'https://mcp.exotel.com/mcp' });
+    assert.strictEqual(r.status, 'replaced');
+    const toml = fs.readFileSync(file, 'utf8');
+    assert.match(toml, /startup_timeout_ms = 20000/, 'user key kept');
+    assert.match(toml, /\[mcp_servers\.other\]/);
+    assert.ok(!/'exotel-cli',/.test(toml), 'no unpinned exotel-cli left');
+    assert.ok(toml.includes(`'exotel-cli@${own}'`), 'pinned to this version');
+    [r] = clients.install(['codex'], { url: 'https://mcp.exotel.com/mcp' });
+    assert.strictEqual(r.status, 'exists', 'second run: already up to date');
+    fs.writeFileSync(file, "[mcp_servers.exotel]\ncommand = 'uvx'\nargs = ['mcp-proxy', '--name', 'exotel']\n");
+    [r] = clients.install(['codex'], { url: 'https://mcp.exotel.com/mcp' });
+    assert.strictEqual(r.status, 'exists');
+    assert.match(fs.readFileSync(file, 'utf8'), /'uvx'/, 'look-alike untouched without --force');
+  } finally {
+    process.env.PATH = prevPath;
+    if (prevHome === undefined) delete process.env.CODEX_HOME; else process.env.CODEX_HOME = prevHome;
+  }
+});
+
+test('claude code: init compares first, refreshes its own entry in the same scope with its env, skips look-alikes', { skip: process.platform === 'win32' }, () => {
+  const bin = tmp();
+  const log = path.join(bin, 'calls.log');
+  const own = require('../package.json').version;
+  const fake = (getOutput) => fs.writeFileSync(path.join(bin, 'claude'),
+    `#!/bin/sh\necho "$@" >> '${log}'\nif [ "$2" = get ]; then\ncat <<'OUT'\n${getOutput}\nOUT\nexit 0\nfi\nexit 0\n`, { mode: 0o755 });
+  const prevPath = process.env.PATH;
+  process.env.PATH = [bin, "/bin", "/usr/bin"].join(path.delimiter); // no `exotel` on PATH: the npx path is always taken
+  const run = (opts = {}) => { fs.writeFileSync(log, ''); const [r] = clients.install(['claude-code'], { url: 'https://mcp.exotel.com/mcp', ...opts }); return [r, fs.readFileSync(log, 'utf8')]; };
+  try {
+    const pc = clients.proxyCommand(undefined);
+    fake(`exotel:\n  Scope: User config\n  Command: ${pc.command}\n  Args: ${pc.args.join(' ')}`);
+    let [r, calls] = run();
+    assert.strictEqual(r.status, 'exists', 'identical: nothing removed or added');
+    assert.doesNotMatch(calls, /mcp (add|remove)/);
+    fake('exotel:\n  Scope: Project config (shared via .mcp.json)\n  Command: npx\n  Args: -y exotel-cli mcp proxy\n  Environment:\n    EXOTEL_PROFILE=work');
+    [r, calls] = run({ scope: 'project' });
+    assert.strictEqual(r.status, 'replaced');
+    assert.match(calls, /mcp remove exotel -s project/, 'removed from the scope it lives in');
+    assert.match(calls, /mcp add exotel --scope project -e EXOTEL_PROFILE=work -- /, 'same scope, env kept');
+    assert.match(calls, new RegExp(`exotel-cli@${own.replace(/\./g, '\\.')} mcp proxy`));
+    fake('exotel:\n  Scope: User config\n  Command: uvx\n  Args: mcp-proxy --name exotel');
+    [r, calls] = run();
+    assert.strictEqual(r.status, 'exists');
+    assert.doesNotMatch(calls, /mcp (add|remove)/, 'look-alike untouched without --force');
+  } finally {
+    process.env.PATH = prevPath;
+  }
+});
+
+test('init refresh: never downgrades a newer pin, keeps the user\'s --toolsets unless a new one is given', () => {
+  const dir = tmp();
+  const file = path.join(dir, 'mcp.json');
+  const own = require('../package.json').version;
+  const write = (entry) => fs.writeFileSync(file, JSON.stringify({ mcpServers: { exotel: entry } }));
+  const read = () => JSON.parse(fs.readFileSync(file, 'utf8')).mcpServers.exotel;
+  const make = (ts) => clients.proxyCommand(ts, 'linux', () => 'not-installed', () => false);
+  write({ command: 'npx', args: ['-y', 'exotel-cli@99.0.0', 'mcp', 'proxy'] });
+  let r = clients.writeJsonEntry(file, 'mcpServers', 'exotel', make, {});
+  assert.strictEqual(r.status, 'exists');
+  assert.match(r.hint, /newer exotel-cli@99\.0\.0/);
+  assert.deepStrictEqual(read().args, ['-y', 'exotel-cli@99.0.0', 'mcp', 'proxy'], 'newer pin untouched');
+  write({ command: 'npx', args: ['-y', 'exotel-cli@0.1.6', 'mcp', 'proxy', '--toolsets', 'voicebot'] });
+  r = clients.writeJsonEntry(file, 'mcpServers', 'exotel', make, {});
+  assert.strictEqual(r.status, 'replaced');
+  assert.deepStrictEqual(read().args, ['-y', `exotel-cli@${own}`, 'mcp', 'proxy', '--toolsets', 'voicebot'], 'toolsets kept, pin moved');
+  r = clients.writeJsonEntry(file, 'mcpServers', 'exotel', make, { toolsets: 'calls' });
+  assert.deepStrictEqual(read().args.slice(-2), ['--toolsets', 'calls'], 'a new --toolsets wins');
+  r = clients.writeJsonEntry(file, 'mcpServers', 'exotel', make, { toolsets: 'all' });
+  assert.deepStrictEqual(read().args.slice(-2), ['mcp', 'proxy'], '--toolsets all clears the list');
+  assert.strictEqual(clients.cmpVersion('0.2.0', '0.2.0-beta.2'), 1);
+  assert.strictEqual(clients.cmpVersion('0.10.0', '0.9.9'), 1);
+  assert.strictEqual(clients.cmpVersion('0.1.6', '0.2.0'), -1);
+});
+
+test('claude code: dry-run tells the truth; a failed add after remove puts the old entry back', { skip: process.platform === 'win32' }, () => {
+  const bin = tmp();
+  const log = path.join(bin, 'calls.log');
+  const fake = (getOutput, failAdd) => fs.writeFileSync(path.join(bin, 'claude'),
+    `#!/bin/sh\necho "$@" >> '${log}'\nif [ "$2" = get ]; then\ncat <<'OUT'\n${getOutput}\nOUT\nexit 0\nfi\n`
+    + (failAdd ? `if [ "$2" = add ] && echo "$@" | grep -q 'exotel-cli@'; then echo boom >&2; exit 1; fi\n` : '') + 'exit 0\n', { mode: 0o755 });
+  const prevPath = process.env.PATH;
+  process.env.PATH = [bin, "/bin", "/usr/bin"].join(path.delimiter); // no `exotel` on PATH: the npx path is always taken
+  try {
+    fake('exotel:\n  Scope: User config\n  Command: uvx\n  Args: mcp-proxy --name exotel');
+    let [r] = clients.install(['claude-code'], { url: 'https://mcp.exotel.com/mcp', dryRun: true });
+    assert.strictEqual(r.status, 'exists', 'dry-run of a hand-written entry: exists, not would-replace');
+    fs.writeFileSync(log, '');
+    fake('exotel:\n  Scope: Local config\n  Command: npx\n  Args: -y exotel-cli mcp proxy', true);
+    [r] = clients.install(['claude-code'], { url: 'https://mcp.exotel.com/mcp' });
+    const calls = fs.readFileSync(log, 'utf8');
+    {
+      assert.strictEqual(r.status, 'error');
+      assert.strictEqual(r.restored, true, 'old entry restored');
+      assert.match(calls, /mcp add exotel --scope local -- npx -y exotel-cli mcp proxy/);
+    }
+  } finally {
+    process.env.PATH = prevPath;
+  }
+});
+
+test('refresh guards: semver order, installed exotel newer, explicit other scope, undecodable TOML', { skip: false }, () => {
+  const c = clients.cmpVersion;
+  assert.strictEqual(c('0.3.0-beta.10', '0.3.0-beta.2'), 1);
+  assert.strictEqual(c('1.0.0-rc.1', '1.0.0'), -1);
+  assert.strictEqual(c('0.2.1+build.5', '0.2.1'), 0);
+  assert.strictEqual(c('1.0.0-alpha', '1.0.0-alpha.1'), -1);
+  assert.strictEqual(c('1.0.0-1', '1.0.0-alpha'), -1, 'numeric identifiers sort before alphanumeric');
+  const own = require('../package.json').version;
+  const entry = { command: 'exotel', args: ['mcp', 'proxy', '--toolsets', 'calls'] };
+  const newer = clients.refreshPlan(entry, undefined, () => '99.0.0');
+  assert.strictEqual(newer.own, false, 'installed exotel is newer: hands off');
+  assert.match(newer.newerHint, /installed exotel 99\.0\.0, newer than this CLI/);
+  assert.match(clients.refreshPlan({ command: 'npx', args: ['-y', 'exotel-cli@99.0.0', 'mcp', 'proxy'] }).newerHint, /pinned to newer exotel-cli@99\.0\.0/);
+  assert.deepStrictEqual(clients.refreshPlan(entry, undefined, () => own), { own: true, toolsets: 'calls' });
+  assert.deepStrictEqual(clients.refreshPlan(entry, undefined, () => ''), { own: true, toolsets: 'calls' }, 'version unknown: refresh');
+  const t = clients.parseTomlCommand(['[mcp_servers.exotel]', 'command = "C:\\\\tools\\\\relay\\e"', "args = ['mcp', 'proxy']"]);
+  assert.ok(!clients.isOwnRelay(t.command, t.args), 'undecodable TOML string: not ours, no throw');
+});
+
+test('claude code: an explicit --scope different from where the entry lives is not moved without --force', { skip: process.platform === 'win32' }, () => {
+  const bin = tmp();
+  const log = path.join(bin, 'calls.log');
+  fs.writeFileSync(path.join(bin, 'claude'), `#!/bin/sh\necho "$@" >> '${log}'\nif [ "$2" = get ]; then\ncat <<'OUT'\nexotel:\n  Scope: User config\n  Command: npx\n  Args: -y exotel-cli mcp proxy\nOUT\nexit 0\nfi\nexit 0\n`, { mode: 0o755 });
+  const prevPath = process.env.PATH;
+  process.env.PATH = [bin, '/bin', '/usr/bin'].join(path.delimiter);
+  try {
+    fs.writeFileSync(log, '');
+    let [r] = clients.install(['claude-code'], { url: 'https://mcp.exotel.com/mcp', scope: 'project' });
+    assert.strictEqual(r.status, 'exists');
+    assert.match(r.hint, /user scope; pass --force to move it to project scope/);
+    assert.doesNotMatch(fs.readFileSync(log, 'utf8'), /mcp (add|remove)/);
+    [r] = clients.install(['claude-code'], { url: 'https://mcp.exotel.com/mcp' });
+    assert.strictEqual(r.status, 'replaced', 'no --scope: refreshed where it lives');
+    assert.match(fs.readFileSync(log, 'utf8'), /mcp add exotel --scope user /);
+  } finally {
+    process.env.PATH = prevPath;
+  }
+});
+
+test('claude code: a project-scope entry (shared .mcp.json) is refreshed only with --scope project', { skip: process.platform === 'win32' }, () => {
+  const bin = tmp();
+  const log = path.join(bin, 'calls.log');
+  fs.writeFileSync(path.join(bin, 'claude'), `#!/bin/sh\necho "$@" >> '${log}'\nif [ "$2" = get ]; then\ncat <<'OUT'\nexotel:\n  Scope: Project config (shared via .mcp.json)\n  Command: npx\n  Args: -y exotel-cli@0.1.6 mcp proxy\nOUT\nexit 0\nfi\nexit 0\n`, { mode: 0o755 });
+  const prevPath = process.env.PATH;
+  process.env.PATH = [bin, '/bin', '/usr/bin'].join(path.delimiter);
+  try {
+    fs.writeFileSync(log, '');
+    let [r] = clients.install(['claude-code'], { url: 'https://mcp.exotel.com/mcp' });
+    assert.strictEqual(r.status, 'exists');
+    assert.match(r.hint, /--scope project/);
+    assert.doesNotMatch(fs.readFileSync(log, 'utf8'), /mcp (add|remove)/);
+    [r] = clients.install(['claude-code'], { url: 'https://mcp.exotel.com/mcp', scope: 'project' });
+    assert.strictEqual(r.status, 'replaced');
+    assert.match(fs.readFileSync(log, 'utf8'), /mcp add exotel --scope project /);
+  } finally {
+    process.env.PATH = prevPath;
   }
 });

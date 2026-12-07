@@ -18,9 +18,15 @@ function onPath(cmd) {
 }
 
 /** Version of the `exotel` on PATH, or '' when it cannot be read. */
-function installedVersion() {
+let installedVersionCache;
+function readInstalledVersion() {
   const r = spawnSync('exotel', ['--version'], { encoding: 'utf8', timeout: 5000, shell: process.platform === 'win32' });
   return r.status === 0 ? String(r.stdout || '').trim() : '';
+}
+/** Memoized: one `exotel --version` per process, however many clients are configured. */
+function installedVersion() {
+  if (installedVersionCache === undefined) installedVersionCache = readInstalledVersion();
+  return installedVersionCache;
 }
 
 function appSupport(...p) {
@@ -69,14 +75,137 @@ function readJson(file) {
  */
 const carriesToken = (text) => /Authorization|AUTH_HEADER|http_headers/i.test(String(text || ''));
 
-function writeJsonEntry(file, rootKey, name, entry, { force, dryRun }) {
+/**
+ * A command this CLI writes itself: exactly `exotel mcp proxy [--toolsets x]` or
+ * `npx [-y] exotel-cli[@version] mcp proxy [--toolsets x]`, optionally behind `cmd /c` (Windows).
+ * `exotel init` refreshes such an entry without --force, so an upgrade moves the pinned version (and pins 0.1.x
+ * entries that ran an unpinned `npx -y exotel-cli`). Anything else, however similar, needs --force.
+ */
+function relayInfo(command, args) {
+  let a = [command, ...(Array.isArray(args) ? args : [])].map((x) => String(x == null ? '' : x));
+  if (/^cmd(\.exe)?$/i.test(a[0]) && /^\/c$/i.test(a[1] || '')) a = a.slice(2);
+  const cmd = (a[0] || '').replace(/\.cmd$/i, '');
+  let rest;
+  let pin = null;
+  if (cmd === 'exotel') rest = a.slice(1);
+  else if (cmd === 'npx') {
+    let i = 1;
+    if (a[i] === '-y' || a[i] === '--yes') i += 1;
+    // A semver pin only: dist-tags (@next, @latest) are something the user chose by hand.
+    const m = /^exotel-cli(?:@(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?))?$/.exec(a[i] || '');
+    if (!m) return null;
+    pin = m[1] || null;
+    rest = a.slice(i + 1);
+  } else return null;
+  if (rest[0] !== 'mcp' || rest[1] !== 'proxy') return null;
+  const kind = cmd;
+  if (rest.length === 2) return { kind, pin, toolsets: '' };
+  if (rest.length === 4 && rest[2] === '--toolsets') return { kind, pin, toolsets: rest[3] };
+  return null;
+}
+const isOwnRelay = (command, args) => relayInfo(command, args) !== null;
+const requestedScope = (s) => (s === 'project' ? 'project' : s === 'local' ? 'local' : 'user');
+
+/** Semver precedence: -1 / 0 / 1. Build metadata (+…) is ignored; pre-release identifiers compare per semver. */
+function cmpVersion(a, b) {
+  const parse = (v) => {
+    const noBuild = String(v).split('+')[0];
+    const i = noBuild.indexOf('-');
+    const core = (i < 0 ? noBuild : noBuild.slice(0, i)).split('.').map((x) => Number(x) || 0);
+    const pre = i < 0 ? [] : noBuild.slice(i + 1).split('.');
+    return { core, pre };
+  };
+  const x = parse(a); const y = parse(b);
+  for (let k = 0; k < 3; k += 1) if ((x.core[k] || 0) !== (y.core[k] || 0)) return (x.core[k] || 0) < (y.core[k] || 0) ? -1 : 1;
+  if (!x.pre.length || !y.pre.length) return x.pre.length === y.pre.length ? 0 : (x.pre.length ? -1 : 1);
+  for (let k = 0; k < Math.max(x.pre.length, y.pre.length); k += 1) {
+    const p = x.pre[k]; const q = y.pre[k];
+    if (p === undefined) return -1;
+    if (q === undefined) return 1;
+    const pn = /^\d+$/.test(p); const qn = /^\d+$/.test(q);
+    if (pn && qn) { if (Number(p) !== Number(q)) return Number(p) < Number(q) ? -1 : 1; } else if (pn !== qn) return pn ? -1 : 1;
+    else if (p !== q) return p < q ? -1 : 1;
+  }
+  return 0;
+}
+
+/**
+ * Whether `exotel init` (no --force) may refresh an existing entry, and with which toolsets.
+ * Only our own relay, never pinned to a newer exotel-cli than this one (no silent downgrade), and the user's
+ * --toolsets choice is kept unless they pass a new one.
+ */
+function refreshPlan(current, requestedToolsets, installed = installedVersion) {
+  const info = relayInfo(current.command, current.args);
+  if (!info) return { own: false };
+  const own = require('../package.json').version;
+  if (info.pin && cmpVersion(info.pin, own) > 0) return { own: false, newer: info.pin, newerHint: `pinned to newer exotel-cli@${info.pin}` };
+  if (info.kind === 'exotel') {
+    // The entry runs the installed `exotel`; an older CLI must not move it to its own (older) npx pin.
+    const inst = installed();
+    if (inst && cmpVersion(inst, own) > 0) return { own: false, newer: inst, newerHint: `runs the installed exotel ${inst}, newer than this CLI (${own})` };
+  }
+  // --toolsets given (even `all` or empty) replaces the list; not given keeps the user's earlier choice.
+  return { own: true, toolsets: requestedToolsets !== undefined ? requestedToolsets : info.toolsets };
+}
+
+const sameCommand = (a, b) => JSON.stringify([a.command, a.args || []]) === JSON.stringify([b.command, b.args || []]);
+
+/**
+ * `claude mcp get <name>` text → { command, args, scope, env }. Lines look like "  Scope: User config (…)",
+ * "  Command: npx", "  Args: -y exotel-cli@0.2.0 mcp proxy", then "  Environment:" with "    KEY=value" lines.
+ * Our own relay args never contain spaces, so splitting Args on whitespace is exact for the entries we refresh.
+ */
+function parseClaudeGet(text) {
+  const out = { command: undefined, args: [], scope: undefined, env: [] };
+  let inEnv = false;
+  for (const raw of String(text || '').split(/\r?\n/)) {
+    const line = raw.trim();
+    const m = /^([A-Za-z ]+):\s*(.*)$/.exec(line);
+    if (m && !/=/.test(m[1])) {
+      inEnv = m[1] === 'Environment';
+      if (m[1] === 'Command') out.command = m[2];
+      else if (m[1] === 'Args') out.args = m[2] ? m[2].split(/\s+/) : [];
+      else if (m[1] === 'Scope') {
+        const s = (/^(user|project|local)\b/i.exec(m[2]) || [])[1];
+        if (s) out.scope = s.toLowerCase();
+      }
+    } else if (inEnv && /^[A-Za-z_][A-Za-z0-9_]*=/.test(line)) out.env.push(line);
+    else if (line) inEnv = false;
+  }
+  return out;
+}
+
+/** command / args of a Codex [mcp_servers.x] block (single-line values, as this CLI writes them). */
+function parseTomlCommand(blockLines) {
+  // Basic strings are decoded with JSON rules; a TOML escape JSON lacks (\\e, \\U…) makes the value unknown → not ours.
+  const unq = (t) => { if (t.startsWith("'")) return t.slice(1, -1); try { return JSON.parse(t); } catch { return '\u0000'; } };
+  const STR = /'[^']*'|"(?:[^"\\]|\\.)*"/g;
+  const out = { command: undefined, args: [] };
+  for (const l of blockLines) {
+    let m = /^\s*command\s*=\s*('[^']*'|"(?:[^"\\]|\\.)*")\s*$/.exec(l);
+    if (m) { out.command = unq(m[1]); continue; }
+    m = /^\s*args\s*=\s*\[(.*)\]\s*$/.exec(l);
+    if (m) out.args = (m[1].match(STR) || []).map(unq);
+  }
+  return out;
+}
+
+function writeJsonEntry(file, rootKey, name, entryOrMake, { force, dryRun, toolsets }) {
+  const make = typeof entryOrMake === 'function' ? entryOrMake : () => entryOrMake;
   const cfg = readJson(file);
   cfg[rootKey] = cfg[rootKey] || {};
   const existed = Object.prototype.hasOwnProperty.call(cfg[rootKey], name);
+  const current = existed && cfg[rootKey][name] && typeof cfg[rootKey][name] === 'object' ? cfg[rootKey][name] : {};
   const legacy = existed && carriesToken(JSON.stringify(cfg[rootKey][name]));
-  if (existed && !force && !legacy) return { file, status: 'exists', hint: 'pass --force to replace it' };
+  const plan = existed && !legacy ? refreshPlan(current, toolsets) : { own: false };
+  const entry = make(plan.own && !force ? plan.toolsets : toolsets);
+  if (existed && !force && !legacy && sameCommand(current, entry)) return { file, status: 'exists', hint: 'already up to date' };
+  if (existed && !force && !legacy && !plan.own) {
+    return { file, status: 'exists', hint: plan.newer ? `${plan.newerHint}; pass --force to replace it` : 'pass --force to replace it' };
+  }
   const scrub = legacy ? tokenStrings(cfg[rootKey][name]) : [];
-  cfg[rootKey][name] = entry;
+  // Refreshing our own entry keeps what the user added to it (env, disabled, …); --force and legacy replace it whole.
+  cfg[rootKey][name] = plan.own && !force ? { ...current, ...entry } : entry;
   if (dryRun) return { file, status: existed ? 'would-replace' : 'would-add' };
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const bak = backup(file, scrub);
@@ -99,15 +228,18 @@ function normToolsets(v) {
 /**
  * How agents start the relay: the installed `exotel` if it is on PATH, otherwise via npx. Toolsets keep the agent's
  * tool list small. On Windows both are .cmd shims that agents cannot start directly, so they run through `cmd /c`.
+ * The npx fallback is always pinned to this CLI's own version: the relay holds the user's credentials, so an agent
+ * must not fetch and run whatever version npm serves at start-up. `exotel init` after an upgrade moves the pin.
  */
-function proxyCommand(toolsets, platform = process.platform, installed = installedVersion) {
+function proxyCommand(toolsets, platform = process.platform, installed = installedVersion, hasExotel = () => onPath('exotel')) {
   const ts = normToolsets(toolsets);
   const extra = ts ? ['--toolsets', ts] : [];
   // --toolsets is new in this version: an older `exotel` on PATH would refuse it and the agent would get no tools.
+  // From a source checkout the pinned version may not be on npm yet; released installs always pin a published one.
   const own = require('../package.json').version;
-  const useInstalled = onPath('exotel') && (!ts || installed() === own);
+  const useInstalled = hasExotel() && (!ts || installed() === own);
   const pc = useInstalled ? { command: 'exotel', args: ['mcp', 'proxy', ...extra] }
-    : { command: 'npx', args: ['-y', ts ? `exotel-cli@${own}` : 'exotel-cli', 'mcp', 'proxy', ...extra] };
+    : { command: 'npx', args: ['-y', `exotel-cli@${own}`, 'mcp', 'proxy', ...extra] };
   return platform === 'win32' ? { command: 'cmd', args: ['/c', pc.command, ...pc.args] } : pc;
 }
 
@@ -116,19 +248,55 @@ const CLIENTS = {
     label: 'Claude Code',
     detect: () => onPath('claude'),
     install(ctx) {
-      const scope = ctx.scope === 'project' ? 'project' : ctx.scope === 'local' ? 'local' : 'user';
       const got = claude(['mcp', 'get', ctx.name]);
       const exists = got.status === 0;
       const legacy = exists && carriesToken(got.stdout);
-      const pc = proxyCommand(ctx.toolsets);
-      const addArgs = ['mcp', 'add', ctx.name, '--scope', scope, '--', pc.command, ...pc.args];
+      const cur = exists ? parseClaudeGet(got.stdout) : {};
+      const plan = exists && !legacy ? refreshPlan(cur, ctx.toolsets) : { own: false };
+      const refresh = plan.own && !ctx.force;
+      const pc = proxyCommand(refresh ? plan.toolsets : ctx.toolsets);
+      // Refreshing our own entry keeps its scope and environment; otherwise the requested scope.
+      const requested = requestedScope(ctx.scope);
+      const scope = refresh && cur.scope ? cur.scope : requested;
+      const envArgs = refresh ? cur.env.flatMap((kv) => ['-e', kv]) : [];
+      const addArgs = ['mcp', 'add', ctx.name, '--scope', scope, ...envArgs, '--', pc.command, ...pc.args];
+      if (exists && !ctx.force && !legacy && sameCommand(cur, pc)) return { status: 'exists', hint: 'already up to date', scope: cur.scope };
+      // On Windows `claude` runs through cmd.exe (shell: true), so user env values could be re-parsed by the shell:
+      // refresh an entry that has env only with --force (the user re-adds the values themselves).
+      if (plan.own && !ctx.force && process.platform === 'win32' && cur.env.length) {
+        return { status: 'exists', hint: `"${ctx.name}" has environment variables; on Windows run with --force and re-add them` };
+      }
+      if (plan.own && !ctx.force && !ctx.scopeGiven && cur.scope === 'project') {
+        return { status: 'exists', hint: `"${ctx.name}" is in project scope (the shared .mcp.json); run with --scope project to refresh it for everyone` };
+      }
+      if (plan.own && !ctx.force && ctx.scopeGiven && cur.scope && cur.scope !== requestedScope(ctx.scope)) {
+        return { status: 'exists', hint: `"${ctx.name}" is registered in ${cur.scope} scope; pass --force to move it to ${requestedScope(ctx.scope)} scope` };
+      }
+      if (exists && !ctx.force && !legacy && !plan.own) {
+        const why = plan.newer ? plan.newerHint : 'is already registered in Claude Code';
+        return { status: 'exists', hint: `"${ctx.name}" ${why}; pass --force to replace it` };
+      }
       if (ctx.dryRun) return { command: `claude ${addArgs.join(' ')}`, status: exists ? 'would-replace' : 'would-add' };
       if (exists) {
-        if (!ctx.force && !legacy) return { status: 'exists', hint: `"${ctx.name}" is already registered in Claude Code; pass --force to replace it` };
-        claude(['mcp', 'remove', ctx.name, '-s', scope]);
+        const rm = claude(['mcp', 'remove', ctx.name, '-s', cur.scope || scope]);
+        if (rm.status !== 0) {
+          return { status: 'error', error: `could not remove the existing "${ctx.name}" (${cur.scope || scope} scope); nothing changed: ${(rm.stderr || rm.stdout || '').trim().slice(0, 300)}` };
+        }
       }
       const r = claude(addArgs);
-      if (r.status !== 0) return { status: 'error', error: (r.stderr || r.stdout || '').trim().slice(0, 400) };
+      if (r.status !== 0) {
+        // Never leave the user without a server: put the previous entry back when we know it exactly (our own relay).
+        let restored = false;
+        // Only our own relay is re-created exactly (no spaces in its args, safe through cmd.exe on Windows); for any
+        // other entry, say what was removed so the user can add it back.
+        if (exists && !legacy && isOwnRelay(cur.command, cur.args) && !(process.platform === 'win32' && cur.env.length)) {
+          const back = claude(['mcp', 'add', ctx.name, '--scope', cur.scope || scope, ...cur.env.flatMap((kv) => ['-e', kv]), '--', cur.command, ...cur.args]);
+          restored = back.status === 0;
+        }
+        const err = (r.stderr || r.stdout || '').trim().slice(0, 400);
+        const was = cur.command ? `: ${[cur.command, ...cur.args].join(' ')}` : '';
+        return { status: 'error', error: exists && !restored ? `${err} (the previous "${ctx.name}" entry was removed and not restored${was})` : err, ...(exists ? { restored } : {}) };
+      }
       return { status: exists ? 'replaced' : 'added', scope, next: 'Restart Claude Code or run /mcp' };
     },
   },
@@ -137,7 +305,7 @@ const CLIENTS = {
     detect: () => fs.existsSync(path.join(HOME, '.cursor')),
     install(ctx) {
       const file = ctx.scope === 'project' ? path.join(process.cwd(), '.cursor', 'mcp.json') : path.join(HOME, '.cursor', 'mcp.json');
-      return { ...writeJsonEntry(file, 'mcpServers', ctx.name, proxyCommand(ctx.toolsets), ctx), next: 'Reload Cursor; enable the server under Settings → MCP' };
+      return { ...writeJsonEntry(file, 'mcpServers', ctx.name, (ts) => proxyCommand(ts), ctx), next: 'Reload Cursor; enable the server under Settings → MCP' };
     },
   },
   windsurf: {
@@ -145,7 +313,7 @@ const CLIENTS = {
     detect: () => fs.existsSync(path.join(HOME, '.codeium', 'windsurf')),
     install(ctx) {
       const file = path.join(HOME, '.codeium', 'windsurf', 'mcp_config.json');
-      return { ...writeJsonEntry(file, 'mcpServers', ctx.name, proxyCommand(ctx.toolsets), ctx), next: 'Refresh MCP servers in Windsurf' };
+      return { ...writeJsonEntry(file, 'mcpServers', ctx.name, (ts) => proxyCommand(ts), ctx), next: 'Refresh MCP servers in Windsurf' };
     },
   },
   vscode: {
@@ -153,7 +321,7 @@ const CLIENTS = {
     detect: () => fs.existsSync(appSupport('Code', 'User')),
     install(ctx) {
       const file = ctx.scope === 'project' ? path.join(process.cwd(), '.vscode', 'mcp.json') : appSupport('Code', 'User', 'mcp.json');
-      return { ...writeJsonEntry(file, 'servers', ctx.name, { type: 'stdio', ...proxyCommand(ctx.toolsets) }, ctx), next: 'Run "MCP: List Servers" in VS Code and start exotel' };
+      return { ...writeJsonEntry(file, 'servers', ctx.name, (ts) => ({ type: 'stdio', ...proxyCommand(ts) }), ctx), next: 'Run "MCP: List Servers" in VS Code and start exotel' };
     },
   },
   'claude-desktop': {
@@ -161,7 +329,7 @@ const CLIENTS = {
     detect: () => fs.existsSync(appSupport('Claude')),
     install(ctx) {
       const file = appSupport('Claude', 'claude_desktop_config.json');
-      return { ...writeJsonEntry(file, 'mcpServers', ctx.name, proxyCommand(ctx.toolsets), ctx), next: 'Quit and reopen Claude Desktop' };
+      return { ...writeJsonEntry(file, 'mcpServers', ctx.name, (ts) => proxyCommand(ts), ctx), next: 'Quit and reopen Claude Desktop' };
     },
   },
   codex: {
@@ -170,22 +338,32 @@ const CLIENTS = {
     install(ctx) {
       const file = path.join(process.env.CODEX_HOME || path.join(HOME, '.codex'), 'config.toml');
       const header = `[mcp_servers.${ctx.name}]`;
-      const pc = proxyCommand(ctx.toolsets);
-      const block = `${header}\ncommand = ${tomlString(pc.command)}\nargs = [${pc.args.map(tomlString).join(', ')}]\n`;
       const current = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
       const lines = current.split(/\r?\n/);
       const start = lines.findIndex((l) => l.trim() === header);
       const existed = start >= 0;
       let blockEnd = lines.findIndex((l, i) => i > start && /^\s*\[/.test(l));
       if (blockEnd < 0) blockEnd = lines.length;
-      const legacy = existed && carriesToken(lines.slice(start, blockEnd).join('\n'));
-      if (existed && !ctx.force && !legacy) return { file, status: 'exists', hint: 'pass --force to replace it' };
+      const blockLines = existed ? lines.slice(start, blockEnd) : [];
+      const currentBlock = blockLines.join('\n');
+      const legacy = existed && carriesToken(currentBlock);
+      const cur = existed ? parseTomlCommand(blockLines) : {};
+      const plan = existed && !legacy ? refreshPlan(cur, ctx.toolsets) : { own: false };
+      const own = plan.own;
+      const pc = proxyCommand(own && !ctx.force ? plan.toolsets : ctx.toolsets);
+      const block = `${header}\ncommand = ${tomlString(pc.command)}\nargs = [${pc.args.map(tomlString).join(', ')}]\n`;
+      if (existed && !ctx.force && !legacy && sameCommand(cur, pc)) return { file, status: 'exists', hint: 'already up to date' };
+      if (existed && !ctx.force && !legacy && !own) {
+        return { file, status: 'exists', hint: plan.newer ? `${plan.newerHint}; pass --force to replace it` : 'pass --force to replace it' };
+      }
       if (ctx.dryRun) return { file, status: existed ? 'would-replace' : 'would-add' };
       let next;
       if (existed) {
-        let end = lines.findIndex((l, i) => i > start && /^\s*\[/.test(l));
-        if (end < 0) end = lines.length;
-        next = [...lines.slice(0, start), ...block.trimEnd().split('\n'), '', ...lines.slice(end)].join('\n');
+        // Refreshing our own entry keeps the user's other keys in the block (timeouts, env = {…}); --force and
+        // legacy entries are replaced whole.
+        const keep = own && !ctx.force
+          ? blockLines.slice(1).filter((l) => !/^\s*(command|args)\s*=/.test(l) && l.trim() !== '') : [];
+        next = [...lines.slice(0, start), ...block.trimEnd().split('\n'), ...keep, '', ...lines.slice(blockEnd)].join('\n');
       } else {
         next = (current && !current.endsWith('\n') ? current + '\n' : current) + (current ? '\n' : '') + block;
       }
@@ -216,8 +394,9 @@ function resolveClients(spec) {
   return list;
 }
 
-function install(clientIds, { url, name = 'exotel', scope = 'user', force = false, dryRun = false, toolsets }) {
-  const ctx = { url, name, scope, force, dryRun, toolsets };
+function install(clientIds, { url, name = 'exotel', scope, force = false, dryRun = false, toolsets }) {
+  // scope stays undefined unless --scope was given, so a refresh can tell 'keep where it is' from 'move it'.
+  const ctx = { url, name, scope: scope || 'user', scopeGiven: !!scope, force, dryRun, toolsets };
   return clientIds.map((id) => {
     try {
       return { client: id, ...CLIENTS[id].install(ctx) };
@@ -297,4 +476,4 @@ function uninstall({ name = 'exotel', secrets = [] } = {}) {
   return changed;
 }
 
-module.exports = { CLIENTS, detectClients, resolveClients, install, uninstall, configFiles, proxyCommand, tomlString, normToolsets, TOOLSETS };
+module.exports = { CLIENTS, detectClients, resolveClients, install, uninstall, configFiles, proxyCommand, tomlString, normToolsets, TOOLSETS, writeJsonEntry, isOwnRelay, relayInfo, refreshPlan, cmpVersion, parseClaudeGet, parseTomlCommand };
