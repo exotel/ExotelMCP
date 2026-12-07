@@ -101,11 +101,22 @@ function approve(req) {
  * misled agent cannot send the API key and token to another host. Self-hosted MCP or test servers:
  * EXOTEL_ALLOW_CUSTOM_HOST=1.
  */
+const warnedHosts = new Set();
+
 function assertExotelHost(url) {
   let u;
   try { u = new URL(url); } catch { throw new CliError(`Invalid URL: ${url}`, EXIT.USAGE); }
-  if (process.env.EXOTEL_ALLOW_CUSTOM_HOST === '1') return;
-  if (u.protocol !== 'https:' || !/(^|\.)exotel\.(com|in)$/i.test(u.hostname)) {
+  const exotel = u.protocol === 'https:' && /(^|\.)exotel\.(com|in)$/i.test(u.hostname);
+  if (process.env.EXOTEL_ALLOW_CUSTOM_HOST === '1') {
+    // Allowed on purpose (self-hosted or test server), but never silently: say once where the credentials go.
+    // stderr only, so `exotel mcp proxy` keeps stdout clean for the agent.
+    if (!exotel && !warnedHosts.has(u.host)) {
+      warnedHosts.add(u.host);
+      process.stderr.write(`exotel: EXOTEL_ALLOW_CUSTOM_HOST=1, so your Exotel credentials are sent to ${u.protocol}//${u.host} (not an Exotel host)\n`);
+    }
+    return;
+  }
+  if (!exotel) {
     throw new CliError(`Refusing to send your Exotel credentials to ${u.protocol}//${u.host}: only https://*.exotel.com or *.exotel.in. `
       + 'Check the region / api_domain (exotel whoami). For a self-hosted server set EXOTEL_ALLOW_CUSTOM_HOST=1. Nothing was sent.', EXIT.USAGE);
   }

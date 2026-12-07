@@ -231,6 +231,40 @@ test('no voicebot prompt command (its MCP tool left main in CV-2864); memory com
   assert.doesNotMatch(readme, /exotel voicebot[^\n]*\\\| prompt/, 'README does not list voicebot prompt');
 });
 
+test('npx fallback is always pinned to this version (the relay holds credentials; never run an unpinned latest)', () => {
+  const own = require('../package.json').version;
+  for (const ts of [undefined, 'calls']) {
+    const pc = clients.proxyCommand(ts, 'linux', () => 'not-installed');
+    if (pc.command !== 'npx') continue; // an `exotel` on PATH is used instead; nothing to pin
+    assert.ok(pc.args.includes(`exotel-cli@${own}`), JSON.stringify(pc));
+    assert.ok(!pc.args.includes('exotel-cli'), 'no unpinned exotel-cli');
+  }
+});
+
+test('EXOTEL_ALLOW_CUSTOM_HOST: a non-Exotel host is allowed only with a stderr warning; without it, refused', () => {
+  const { assertExotelHost } = require('../lib/rest');
+  const prev = process.env.EXOTEL_ALLOW_CUSTOM_HOST;
+  const origWrite = process.stderr.write;
+  let err = '';
+  try {
+    delete process.env.EXOTEL_ALLOW_CUSTOM_HOST;
+    assert.throws(() => assertExotelHost('https://evil.example.com/mcp'), /Refusing to send/);
+    assert.throws(() => assertExotelHost('http://mcp.exotel.com/mcp'), /Refusing to send/);
+    assert.throws(() => assertExotelHost('https://mcp.exotel.com.evil.io/mcp'), /Refusing to send/);
+    assertExotelHost('https://mcp.exotel.com/mcp');
+    process.env.EXOTEL_ALLOW_CUSTOM_HOST = '1';
+    process.stderr.write = (s) => { err += s; return true; };
+    assertExotelHost('https://selfhosted.example.net/mcp');
+    assertExotelHost('https://selfhosted.example.net/mcp');
+    assertExotelHost('https://mcp.exotel.com/mcp');
+  } finally {
+    process.stderr.write = origWrite;
+    if (prev === undefined) delete process.env.EXOTEL_ALLOW_CUSTOM_HOST; else process.env.EXOTEL_ALLOW_CUSTOM_HOST = prev;
+  }
+  assert.strictEqual((err.match(/selfhosted\.example\.net/g) || []).length, 1, 'warned once for the custom host');
+  assert.doesNotMatch(err, /mcp\.exotel\.com/, 'no warning for an Exotel host');
+});
+
 test('Windows: agents start the relay through cmd /c (exotel and npx are .cmd shims there)', () => {
   const win = clients.proxyCommand(undefined, 'win32');
   assert.strictEqual(win.command, 'cmd');

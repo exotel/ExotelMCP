@@ -99,6 +99,8 @@ function normToolsets(v) {
 /**
  * How agents start the relay: the installed `exotel` if it is on PATH, otherwise via npx. Toolsets keep the agent's
  * tool list small. On Windows both are .cmd shims that agents cannot start directly, so they run through `cmd /c`.
+ * The npx fallback is always pinned to this CLI's own version: the relay holds the user's credentials, so an agent
+ * must not fetch and run whatever version npm serves at start-up. `exotel init` after an upgrade moves the pin.
  */
 function proxyCommand(toolsets, platform = process.platform, installed = installedVersion) {
   const ts = normToolsets(toolsets);
@@ -107,7 +109,7 @@ function proxyCommand(toolsets, platform = process.platform, installed = install
   const own = require('../package.json').version;
   const useInstalled = onPath('exotel') && (!ts || installed() === own);
   const pc = useInstalled ? { command: 'exotel', args: ['mcp', 'proxy', ...extra] }
-    : { command: 'npx', args: ['-y', ts ? `exotel-cli@${own}` : 'exotel-cli', 'mcp', 'proxy', ...extra] };
+    : { command: 'npx', args: ['-y', `exotel-cli@${own}`, 'mcp', 'proxy', ...extra] };
   return platform === 'win32' ? { command: 'cmd', args: ['/c', pc.command, ...pc.args] } : pc;
 }
 
