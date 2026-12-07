@@ -225,6 +225,11 @@ const CLIENTS = {
       const legacy = exists && carriesToken(got.stdout);
       const cur = exists ? parseClaudeGet(got.stdout) : {};
       const plan = exists && !legacy ? refreshPlan(cur, ctx.toolsets) : { own: false };
+      // On Windows `claude` runs through cmd.exe (shell: true), so user env values could be re-parsed by the shell:
+      // refresh an entry that has env only with --force (the user re-adds the values themselves).
+      if (plan.own && !ctx.force && process.platform === 'win32' && cur.env.length) {
+        return { status: 'exists', hint: `"${ctx.name}" has environment variables; on Windows run with --force and re-add them` };
+      }
       const refresh = plan.own && !ctx.force;
       const pc = proxyCommand(refresh ? plan.toolsets : ctx.toolsets);
       // Refreshing our own entry keeps its scope and environment; otherwise the requested scope.
@@ -248,11 +253,12 @@ const CLIENTS = {
       if (r.status !== 0) {
         // Never leave the user without a server: put the previous entry back when we know it exactly (our own relay).
         let restored = false;
-        if (exists && plan.own && cur.command) {
+        if (exists && !legacy && cur.command && !(process.platform === 'win32' && cur.env.length)) {
           const back = claude(['mcp', 'add', ctx.name, '--scope', cur.scope || scope, ...cur.env.flatMap((kv) => ['-e', kv]), '--', cur.command, ...cur.args]);
           restored = back.status === 0;
         }
-        return { status: 'error', error: (r.stderr || r.stdout || '').trim().slice(0, 400), ...(exists ? { restored } : {}) };
+        const err = (r.stderr || r.stdout || '').trim().slice(0, 400);
+        return { status: 'error', error: exists && !restored ? `${err} (the previous "${ctx.name}" entry was removed and could not be restored)` : err, ...(exists ? { restored } : {}) };
       }
       return { status: exists ? 'replaced' : 'added', scope, next: 'Restart Claude Code or run /mcp' };
     },

@@ -448,23 +448,32 @@ test('--caller-id: a failed ExoPhone lookup warns and calls anyway (it only refu
 });
 
 test('codex: init refreshes its own entry, keeps the user\'s other keys, leaves look-alikes alone', () => {
+  const prevHome = process.env.CODEX_HOME;
+  const prevPath = process.env.PATH;
   process.env.CODEX_HOME = tmp();
-  const file = path.join(process.env.CODEX_HOME, 'config.toml');
-  const own = require('../package.json').version;
-  fs.writeFileSync(file, "[mcp_servers.exotel]\ncommand = 'npx'\nargs = ['-y', 'exotel-cli', 'mcp', 'proxy']\nstartup_timeout_ms = 20000\n\n[mcp_servers.other]\nurl = 'https://o'\n");
-  let [r] = clients.install(['codex'], { url: 'https://mcp.exotel.com/mcp' });
-  assert.strictEqual(r.status, 'replaced');
-  let toml = fs.readFileSync(file, 'utf8');
-  assert.match(toml, /startup_timeout_ms = 20000/, 'user key kept');
-  assert.match(toml, /\[mcp_servers\.other\]/);
-  assert.ok(!/'exotel-cli',/.test(toml), 'no unpinned exotel-cli left');
-  if (/'npx'/.test(toml)) assert.match(toml, new RegExp(`exotel-cli@${own.replace(/\./g, '\\.')}`));
-  [r] = clients.install(['codex'], { url: 'https://mcp.exotel.com/mcp' });
-  assert.strictEqual(r.status, 'exists', 'second run: already up to date');
-  fs.writeFileSync(file, "[mcp_servers.exotel]\ncommand = 'uvx'\nargs = ['mcp-proxy', '--name', 'exotel']\n");
-  [r] = clients.install(['codex'], { url: 'https://mcp.exotel.com/mcp' });
-  assert.strictEqual(r.status, 'exists');
-  assert.match(fs.readFileSync(file, 'utf8'), /'uvx'/, 'look-alike untouched without --force');
+  // No `exotel` on PATH, so the npx form (with its pinned version) is always the one written.
+  process.env.PATH = process.platform === 'win32' ? tmp() : ['/bin', '/usr/bin'].join(path.delimiter);
+  try {
+    const file = path.join(process.env.CODEX_HOME, 'config.toml');
+    const own = require('../package.json').version;
+    fs.writeFileSync(file, "[mcp_servers.exotel]\ncommand = 'npx'\nargs = ['-y', 'exotel-cli', 'mcp', 'proxy']\nstartup_timeout_ms = 20000\n\n[mcp_servers.other]\nurl = 'https://o'\n");
+    let [r] = clients.install(['codex'], { url: 'https://mcp.exotel.com/mcp' });
+    assert.strictEqual(r.status, 'replaced');
+    const toml = fs.readFileSync(file, 'utf8');
+    assert.match(toml, /startup_timeout_ms = 20000/, 'user key kept');
+    assert.match(toml, /\[mcp_servers\.other\]/);
+    assert.ok(!/'exotel-cli',/.test(toml), 'no unpinned exotel-cli left');
+    assert.ok(toml.includes(`'exotel-cli@${own}'`), 'pinned to this version');
+    [r] = clients.install(['codex'], { url: 'https://mcp.exotel.com/mcp' });
+    assert.strictEqual(r.status, 'exists', 'second run: already up to date');
+    fs.writeFileSync(file, "[mcp_servers.exotel]\ncommand = 'uvx'\nargs = ['mcp-proxy', '--name', 'exotel']\n");
+    [r] = clients.install(['codex'], { url: 'https://mcp.exotel.com/mcp' });
+    assert.strictEqual(r.status, 'exists');
+    assert.match(fs.readFileSync(file, 'utf8'), /'uvx'/, 'look-alike untouched without --force');
+  } finally {
+    process.env.PATH = prevPath;
+    if (prevHome === undefined) delete process.env.CODEX_HOME; else process.env.CODEX_HOME = prevHome;
+  }
 });
 
 test('claude code: init compares first, refreshes its own entry in the same scope with its env, skips look-alikes', { skip: process.platform === 'win32' }, () => {

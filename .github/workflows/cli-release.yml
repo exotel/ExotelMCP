@@ -134,7 +134,14 @@ jobs:
         run: npm install -g npm@11.21.3 && npm --version
       - name: npm publish (Trusted Publishing, provenance automatic)
         working-directory: cli
-        run: npm publish --access public
+        run: |
+          V=$(node -p "require('./package.json').version")
+          # "Re-run all jobs" after npm succeeded must still reach `publish`: skip a version npm already has.
+          if [ "$(npm view "exotel-cli@$V" version 2>/dev/null)" = "$V" ]; then
+            echo "exotel-cli@$V is already on npm; nothing to publish"
+            exit 0
+          fi
+          npm publish --access public
 
   publish:
     # Only after npm succeeded: make the GitHub release public, then push the Homebrew formula (its URLs point at
@@ -161,4 +168,5 @@ jobs:
           mkdir -p tap/Formula && cp formula/exotel.rb tap/Formula/exotel.rb
           cd tap
           git config user.name "exotel-cli release" && git config user.email "noreply@exotel.com"
-          git add Formula/exotel.rb && git commit -m "exotel ${GITHUB_REF_NAME#cli-v}" && git push
+          git add Formula/exotel.rb
+          git diff --cached --quiet || { git commit -m "exotel ${GITHUB_REF_NAME#cli-v}" && git push; }
