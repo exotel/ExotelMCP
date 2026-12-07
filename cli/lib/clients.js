@@ -69,12 +69,24 @@ function readJson(file) {
  */
 const carriesToken = (text) => /Authorization|AUTH_HEADER|http_headers/i.test(String(text || ''));
 
+/**
+ * An entry this CLI wrote itself: it starts the relay (`exotel mcp proxy`, or `npx … exotel-cli[@x] mcp proxy`).
+ * `exotel init` refreshes such an entry without --force, so an upgrade moves the pinned version (and pins 0.1.x
+ * entries that ran an unpinned `npx -y exotel-cli`). Entries the user wrote by hand still need --force.
+ */
+const isOwnRelay = (text) => {
+  const t = String(text || '');
+  return /\bproxy\b/.test(t) && /\bmcp\b/.test(t) && /exotel-cli|(^|[\s"'[,:])exotel(\.cmd)?(?=$|[\s"',\]])/m.test(t);
+};
+
 function writeJsonEntry(file, rootKey, name, entry, { force, dryRun }) {
   const cfg = readJson(file);
   cfg[rootKey] = cfg[rootKey] || {};
   const existed = Object.prototype.hasOwnProperty.call(cfg[rootKey], name);
-  const legacy = existed && carriesToken(JSON.stringify(cfg[rootKey][name]));
-  if (existed && !force && !legacy) return { file, status: 'exists', hint: 'pass --force to replace it' };
+  const currentText = existed ? JSON.stringify(cfg[rootKey][name]) : '';
+  const legacy = existed && carriesToken(currentText);
+  if (existed && !force && currentText === JSON.stringify(entry)) return { file, status: 'exists', hint: 'already up to date' };
+  if (existed && !force && !legacy && !isOwnRelay(currentText)) return { file, status: 'exists', hint: 'pass --force to replace it' };
   const scrub = legacy ? tokenStrings(cfg[rootKey][name]) : [];
   cfg[rootKey][name] = entry;
   if (dryRun) return { file, status: existed ? 'would-replace' : 'would-add' };
@@ -102,12 +114,13 @@ function normToolsets(v) {
  * The npx fallback is always pinned to this CLI's own version: the relay holds the user's credentials, so an agent
  * must not fetch and run whatever version npm serves at start-up. `exotel init` after an upgrade moves the pin.
  */
-function proxyCommand(toolsets, platform = process.platform, installed = installedVersion) {
+function proxyCommand(toolsets, platform = process.platform, installed = installedVersion, hasExotel = () => onPath('exotel')) {
   const ts = normToolsets(toolsets);
   const extra = ts ? ['--toolsets', ts] : [];
   // --toolsets is new in this version: an older `exotel` on PATH would refuse it and the agent would get no tools.
+  // From a source checkout the pinned version may not be on npm yet; released installs always pin a published one.
   const own = require('../package.json').version;
-  const useInstalled = onPath('exotel') && (!ts || installed() === own);
+  const useInstalled = hasExotel() && (!ts || installed() === own);
   const pc = useInstalled ? { command: 'exotel', args: ['mcp', 'proxy', ...extra] }
     : { command: 'npx', args: ['-y', `exotel-cli@${own}`, 'mcp', 'proxy', ...extra] };
   return platform === 'win32' ? { command: 'cmd', args: ['/c', pc.command, ...pc.args] } : pc;
@@ -126,7 +139,7 @@ const CLIENTS = {
       const addArgs = ['mcp', 'add', ctx.name, '--scope', scope, '--', pc.command, ...pc.args];
       if (ctx.dryRun) return { command: `claude ${addArgs.join(' ')}`, status: exists ? 'would-replace' : 'would-add' };
       if (exists) {
-        if (!ctx.force && !legacy) return { status: 'exists', hint: `"${ctx.name}" is already registered in Claude Code; pass --force to replace it` };
+        if (!ctx.force && !legacy && !isOwnRelay(got.stdout)) return { status: 'exists', hint: `"${ctx.name}" is already registered in Claude Code; pass --force to replace it` };
         claude(['mcp', 'remove', ctx.name, '-s', scope]);
       }
       const r = claude(addArgs);
@@ -180,8 +193,10 @@ const CLIENTS = {
       const existed = start >= 0;
       let blockEnd = lines.findIndex((l, i) => i > start && /^\s*\[/.test(l));
       if (blockEnd < 0) blockEnd = lines.length;
-      const legacy = existed && carriesToken(lines.slice(start, blockEnd).join('\n'));
-      if (existed && !ctx.force && !legacy) return { file, status: 'exists', hint: 'pass --force to replace it' };
+      const currentBlock = existed ? lines.slice(start, blockEnd).join('\n') : '';
+      const legacy = existed && carriesToken(currentBlock);
+      if (existed && !ctx.force && currentBlock.trim() === block.trim()) return { file, status: 'exists', hint: 'already up to date' };
+      if (existed && !ctx.force && !legacy && !isOwnRelay(currentBlock)) return { file, status: 'exists', hint: 'pass --force to replace it' };
       if (ctx.dryRun) return { file, status: existed ? 'would-replace' : 'would-add' };
       let next;
       if (existed) {
@@ -299,4 +314,4 @@ function uninstall({ name = 'exotel', secrets = [] } = {}) {
   return changed;
 }
 
-module.exports = { CLIENTS, detectClients, resolveClients, install, uninstall, configFiles, proxyCommand, tomlString, normToolsets, TOOLSETS };
+module.exports = { CLIENTS, detectClients, resolveClients, install, uninstall, configFiles, proxyCommand, tomlString, normToolsets, TOOLSETS, writeJsonEntry, isOwnRelay };

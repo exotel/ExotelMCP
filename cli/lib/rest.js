@@ -106,17 +106,19 @@ const warnedHosts = new Set();
 function assertExotelHost(url) {
   let u;
   try { u = new URL(url); } catch { throw new CliError(`Invalid URL: ${url}`, EXIT.USAGE); }
-  const exotel = u.protocol === 'https:' && /(^|\.)exotel\.(com|in)$/i.test(u.hostname);
+  const https = u.protocol === 'https:';
+  const exotelHost = /(^|\.)exotel\.(com|in)$/i.test(u.hostname);
   if (process.env.EXOTEL_ALLOW_CUSTOM_HOST === '1') {
-    // Allowed on purpose (self-hosted or test server), but never silently: say once where the credentials go.
-    // stderr only, so `exotel mcp proxy` keeps stdout clean for the agent.
-    if (!exotel && !warnedHosts.has(u.host)) {
-      warnedHosts.add(u.host);
-      process.stderr.write(`exotel: EXOTEL_ALLOW_CUSTOM_HOST=1, so your Exotel credentials are sent to ${u.protocol}//${u.host} (not an Exotel host)\n`);
+    // Allowed on purpose (self-hosted or test server), but never silently: say once per origin where the
+    // credentials go and what is wrong with it. stderr only, so `exotel mcp proxy` keeps stdout clean for the agent.
+    const problems = [!exotelHost && 'not an Exotel host', !https && 'not encrypted (plain HTTP)'].filter(Boolean);
+    if (problems.length && !warnedHosts.has(u.origin)) {
+      warnedHosts.add(u.origin);
+      process.stderr.write(`exotel: EXOTEL_ALLOW_CUSTOM_HOST=1, so your Exotel credentials are sent to ${u.origin} (${problems.join('; ')})\n`);
     }
     return;
   }
-  if (!exotel) {
+  if (!https || !exotelHost) {
     throw new CliError(`Refusing to send your Exotel credentials to ${u.protocol}//${u.host}: only https://*.exotel.com or *.exotel.in. `
       + 'Check the region / api_domain (exotel whoami). For a self-hosted server set EXOTEL_ALLOW_CUSTOM_HOST=1. Nothing was sent.', EXIT.USAGE);
   }

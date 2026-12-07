@@ -234,8 +234,8 @@ test('no voicebot prompt command (its MCP tool left main in CV-2864); memory com
 test('npx fallback is always pinned to this version (the relay holds credentials; never run an unpinned latest)', () => {
   const own = require('../package.json').version;
   for (const ts of [undefined, 'calls']) {
-    const pc = clients.proxyCommand(ts, 'linux', () => 'not-installed');
-    if (pc.command !== 'npx') continue; // an `exotel` on PATH is used instead; nothing to pin
+    const pc = clients.proxyCommand(ts, 'linux', () => 'not-installed', () => false);
+    assert.strictEqual(pc.command, 'npx');
     assert.ok(pc.args.includes(`exotel-cli@${own}`), JSON.stringify(pc));
     assert.ok(!pc.args.includes('exotel-cli'), 'no unpinned exotel-cli');
   }
@@ -257,12 +257,39 @@ test('EXOTEL_ALLOW_CUSTOM_HOST: a non-Exotel host is allowed only with a stderr 
     assertExotelHost('https://selfhosted.example.net/mcp');
     assertExotelHost('https://selfhosted.example.net/mcp');
     assertExotelHost('https://mcp.exotel.com/mcp');
+    assertExotelHost('http://selfhosted.example.net/mcp');
+    assertExotelHost('http://api.in.exotel.com/v1');
   } finally {
     process.stderr.write = origWrite;
     if (prev === undefined) delete process.env.EXOTEL_ALLOW_CUSTOM_HOST; else process.env.EXOTEL_ALLOW_CUSTOM_HOST = prev;
   }
-  assert.strictEqual((err.match(/selfhosted\.example\.net/g) || []).length, 1, 'warned once for the custom host');
-  assert.doesNotMatch(err, /mcp\.exotel\.com/, 'no warning for an Exotel host');
+  assert.strictEqual((err.match(/https:\/\/selfhosted\.example\.net/g) || []).length, 1, 'warned once per origin');
+  assert.match(err, /http:\/\/selfhosted\.example\.net \(not an Exotel host; not encrypted/, 'a scheme downgrade warns again, naming both problems');
+  assert.match(err, /http:\/\/api\.in\.exotel\.com \(not encrypted \(plain HTTP\)\)/, 'plain-HTTP Exotel host: only the encryption problem');
+  assert.doesNotMatch(err, /mcp\.exotel\.com/, 'no warning for https Exotel');
+});
+
+test('exotel init refreshes entries it wrote itself (moves the pin), keeps hand-written ones without --force', () => {
+  const fs = require('fs'); const os = require('os');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'exo-init-'));
+  const file = path.join(dir, 'mcp.json');
+  const want = { command: 'npx', args: ['-y', 'exotel-cli@9.9.9', 'mcp', 'proxy'] };
+  const write = (entry) => fs.writeFileSync(file, JSON.stringify({ mcpServers: { exotel: entry } }));
+  const read = () => JSON.parse(fs.readFileSync(file, 'utf8')).mcpServers.exotel;
+  write({ command: 'npx', args: ['-y', 'exotel-cli', 'mcp', 'proxy'] });              // 0.1.x/0.2.0-beta: unpinned
+  assert.strictEqual(clients.writeJsonEntry(file, 'mcpServers', 'exotel', want, {}).status, 'replaced');
+  assert.deepStrictEqual(read(), want);
+  assert.strictEqual(clients.writeJsonEntry(file, 'mcpServers', 'exotel', want, {}).status, 'exists', 'same entry: no rewrite');
+  write({ command: 'cmd', args: ['/c', 'exotel', 'mcp', 'proxy'] });                    // Windows, installed exotel
+  assert.strictEqual(clients.writeJsonEntry(file, 'mcpServers', 'exotel', want, {}).status, 'replaced');
+  const mine = { command: 'node', args: ['/opt/my-relay.js'] };                          // hand-written by the user
+  write(mine);
+  assert.strictEqual(clients.writeJsonEntry(file, 'mcpServers', 'exotel', want, {}).status, 'exists');
+  assert.deepStrictEqual(read(), mine, 'hand-written entry untouched without --force');
+  assert.strictEqual(clients.writeJsonEntry(file, 'mcpServers', 'exotel', want, { force: true }).status, 'replaced');
+  assert.ok(clients.isOwnRelay('Command: npx\nArgs: -y exotel-cli@0.2.0 mcp proxy'), 'claude mcp get output');
+  assert.ok(!clients.isOwnRelay('Command: node\nArgs: exotel-bridge.js serve'), 'not ours');
+  fs.rmSync(dir, { recursive: true, force: true });
 });
 
 test('Windows: agents start the relay through cmd /c (exotel and npx are .cmd shims there)', () => {
