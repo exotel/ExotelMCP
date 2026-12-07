@@ -91,7 +91,8 @@ function relayInfo(command, args) {
   else if (cmd === 'npx') {
     let i = 1;
     if (a[i] === '-y' || a[i] === '--yes') i += 1;
-    const m = /^exotel-cli(?:@([0-9A-Za-z.+-]+))?$/.exec(a[i] || '');
+    // A semver pin only: dist-tags (@next, @latest) are something the user chose by hand.
+    const m = /^exotel-cli(?:@(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?))?$/.exec(a[i] || '');
     if (!m) return null;
     pin = m[1] || null;
     rest = a.slice(i + 1);
@@ -143,7 +144,8 @@ function refreshPlan(current, requestedToolsets, installed = installedVersion) {
     const inst = installed();
     if (inst && cmpVersion(inst, own) > 0) return { own: false, newer: inst, newerHint: `runs the installed exotel ${inst}, newer than this CLI (${own})` };
   }
-  return { own: true, toolsets: requestedToolsets ? requestedToolsets : info.toolsets };
+  // --toolsets given (even `all` or empty) replaces the list; not given keeps the user's earlier choice.
+  return { own: true, toolsets: requestedToolsets !== undefined ? requestedToolsets : info.toolsets };
 }
 
 const sameCommand = (a, b) => JSON.stringify([a.command, a.args || []]) === JSON.stringify([b.command, b.args || []]);
@@ -263,6 +265,9 @@ const CLIENTS = {
       // refresh an entry that has env only with --force (the user re-adds the values themselves).
       if (plan.own && !ctx.force && process.platform === 'win32' && cur.env.length) {
         return { status: 'exists', hint: `"${ctx.name}" has environment variables; on Windows run with --force and re-add them` };
+      }
+      if (plan.own && !ctx.force && !ctx.scopeGiven && cur.scope === 'project') {
+        return { status: 'exists', hint: `"${ctx.name}" is in project scope (the shared .mcp.json); run with --scope project to refresh it for everyone` };
       }
       if (plan.own && !ctx.force && ctx.scopeGiven && cur.scope && cur.scope !== requestedScope(ctx.scope)) {
         return { status: 'exists', hint: `"${ctx.name}" is registered in ${cur.scope} scope; pass --force to move it to ${requestedScope(ctx.scope)} scope` };
