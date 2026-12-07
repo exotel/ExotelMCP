@@ -74,7 +74,7 @@ class FederationFlagTest {
     @Test
     void everyBuiltInVoicebotToolIsEitherReplacedOrKept() {
         Set<String> builtIn = builtInVoicebotTools();
-        assertEquals(57, builtIn.size(), "built-in voicebot and Tools Server tools on main");
+        assertEquals(49, builtIn.size(), "built-in voicebot and Tools Server tools on main");
         assertTrue(builtIn.containsAll(StreamableHttpConfig.REPLACED_BY_FEDERATED),
                 "a replaced name that is not a built-in tool: " + diff(StreamableHttpConfig.REPLACED_BY_FEDERATED, builtIn));
         assertEquals(38, StreamableHttpConfig.REPLACED_BY_FEDERATED.size());
@@ -89,7 +89,7 @@ class FederationFlagTest {
         assertTrue(tools.containsAll(Set.of("exotel_voicebot_list_voicebots", "exotel_voicebot_list_tables")), "endpoint tools offered");
         assertTrue(tools.containsAll(kept()), "built-in tools no endpoint replaces stay: " + diff(kept(), tools));
         for (String must : List.of("exotel_voicebot_place_call", "exotel_voicebot_call_status", "exotel_voicebot_guide",
-                "exotel_voicebot_te_route_list", "exotel_tools_server_corpus_create", "exotel_tools_server_tenant_create")) {
+                "exotel_tools_server_corpus_create", "exotel_tools_server_tenant_create")) {
             assertTrue(tools.contains(must), must);
         }
         assertTrue(otherProducts(tools) > 0, "other products' tools stay");

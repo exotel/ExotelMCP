@@ -86,9 +86,6 @@ public class StreamableHttpConfig {
     @org.springframework.beans.factory.annotation.Value("${exotel.tools.server.base.url:https://tools-server-prod.mum1.exotel.com}")
     private String toolsServerBaseUrl = "https://tools-server-prod.mum1.exotel.com";
 
-    @org.springframework.beans.factory.annotation.Value("${exotel.voicebot.te.base.url:https://voicebot-te.in.exotel.com/voicebot}")
-    private String teBaseUrl = "https://voicebot-te.in.exotel.com/voicebot";
-
     private static boolean blank(String value) {
         return value == null || value.isBlank();
     }
@@ -103,7 +100,7 @@ public class StreamableHttpConfig {
 
     /**
      * Built-in tools the voicebot and Tools Server MCP endpoints replace. The federated setup hides them; every other
-     * built-in tool (place_call, call_status, guide, quick create, Tools Extension routes, tenant and corpus create,
+     * built-in tool (place_call, call_status, guide, quick create, tenant and corpus create,
      * bot_create, update_config, list_phone_numbers) stays, as no endpoint serves it.
      */
     static final java.util.Set<String> REPLACED_BY_FEDERATED = java.util.Set.of(
@@ -139,15 +136,15 @@ public class StreamableHttpConfig {
 
     /**
      * True when the operator switched this tool's product off by leaving its base URL empty:
-     * VOICEBOT_BASE_URL takes every exotel_voicebot_* tool, TE_BASE_URL the exotel_voicebot_te_* tools and
-     * TOOLS_SERVER_BASE_URL every exotel_tools_server_* tool. The read-only guide is never switched off.
+     * VOICEBOT_BASE_URL takes every exotel_voicebot_* tool and TOOLS_SERVER_BASE_URL every exotel_tools_server_*
+     * tool. The read-only guide is never switched off.
      */
     boolean isSwitchedOff(String toolName) {
         if (toolName != null && replacedForThisCaller(toolName)) return true;
         if (toolName == null || "exotel_voicebot_guide".equals(toolName)) return false;
         if (toolName.startsWith("exotel_tools_server_")) return blank(toolsServerBaseUrl);
         if (!toolName.startsWith("exotel_voicebot_")) return false;
-        return blank(voicebotBaseUrl) || (toolName.startsWith("exotel_voicebot_te_") && blank(teBaseUrl));
+        return blank(voicebotBaseUrl);
     }
 
     /**

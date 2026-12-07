@@ -167,15 +167,6 @@ class RemoteVoicebotToolsTest {
     }
 
     @Test
-    void theToolsExtensionStampIsNotASource() {
-        remote.toolsServerDefaultBaseUrl = toolsServerBaseUrl;
-
-        assertTrue(offeredNames().stream().noneMatch(name -> String.valueOf(name).startsWith("exotel_voicebot_te_")));
-        assertTrue(paths.stream().noneMatch(path -> path.contains("/te/")));
-        assertNull(remote.callTool("exotel_voicebot_te_list_voicebots", Map.of()));
-    }
-
-    @Test
     void everyRemoteCallWritesOneUsageLine() {
         ch.qos.logback.classic.Logger logger =
                 (ch.qos.logback.classic.Logger) org.slf4j.LoggerFactory.getLogger(RemoteVoicebotTools.class);

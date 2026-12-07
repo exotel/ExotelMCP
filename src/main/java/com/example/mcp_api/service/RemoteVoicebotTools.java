@@ -36,19 +36,20 @@ import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 /**
- * Every VoiceBot and Tools Server tool this server offers. None is built in: they are listed and run by the
- * MCP endpoints of the services that own the APIs, called with the caller's own VoiceBot key (CV-3871).
+ * The VoiceBot and Tools Server tools that this server takes from the MCP endpoints of the services that own
+ * the APIs. The endpoints list and run them; this server calls them with the caller's own VoiceBot key (CV-3871).
  * Two sources:
  * <ul>
  *   <li>voicebot: {@code {voicebot base}/api/v1/accounts/{account}/mcp}</li>
  *   <li>tools-server: {@code {tools server base}/tools/api/v1/tenants/{tenant}/mcp}</li>
  * </ul>
  * A source is on while its base URL is set: VOICEBOT_BASE_URL or TOOLS_SERVER_BASE_URL set empty switches
- * it off. The Tools Extension stamp is not a source.
+ * it off.
  *
- * This server decides which of their tools it offers: by default only tools the endpoint marks read-only,
- * plus the names in that source's {@code allow.tools}, minus its {@code deny.tools}. A built-in tool with
- * the same name always wins. A source that fails is skipped; the others and the built-in tools still work.
+ * By default every tool an endpoint lists is offered, minus the names in that source's {@code deny.tools}; which
+ * write tools a stamp serves is the service's own setting. With {@code allow.read-only} set, only tools the
+ * endpoint marks read-only are offered, plus the names in {@code allow.tools}. A built-in tool with the same
+ * name always wins. A source that fails is skipped; the others and the built-in tools still work.
  */
 @Service
 public class RemoteVoicebotTools {
