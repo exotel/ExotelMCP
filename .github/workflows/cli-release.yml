@@ -68,6 +68,7 @@ jobs:
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
           name: exotel-${{ matrix.target }}
+          retention-days: 1   # build-only copies; the release assets are the published ones
           path: |
             cli/dist/exotel-*.tar.gz
             cli/dist/exotel-*.tar.gz.sha256
@@ -98,6 +99,15 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          # A re-run must not add a second draft for the same tag, and must never touch a published release.
+          state=$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft 2>/dev/null || echo none)
+          if [ "$state" = "false" ]; then
+            echo "::error::Release $GITHUB_REF_NAME is already published. Bump the version and tag again."
+            exit 1
+          elif [ "$state" = "true" ]; then
+            gh release upload "$GITHUB_REF_NAME" artifacts/* --clobber
+            exit 0
+          fi
           gh release create "$GITHUB_REF_NAME" artifacts/* --draft --verify-tag \
             --title "Exotel CLI ${GITHUB_REF_NAME#cli-v}" \
             --notes "Install: \`brew install exotel/tap/exotel\`, \`npm install -g exotel-cli\`, or download the binary for your platform below (no Node.js needed). Checksums: *.sha256."
