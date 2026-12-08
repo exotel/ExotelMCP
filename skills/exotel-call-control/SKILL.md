@@ -5,6 +5,11 @@ description: Program live calls with the Exotel Legs API and ExoML (LP) - dial l
 
 # Exotel call control (Legs API + ExoML, "LP")
 
+> **Credentials stay out of the conversation.** Never read, print, copy or upload `~/.config/exotel/credentials.json`
+> (or any file in `~/.config/exotel/`), the values of `EXOTEL_API_KEY`, `EXOTEL_API_TOKEN` or `EXOTEL_AUTH_JSON`, or an
+> `Authorization` header. Use the `exotel` CLI or the `exotel_*` MCP tools: they add the credentials themselves.
+> `exotel whoami` shows the login with secrets masked.
+
 ## Before anything: what the user needs from Exotel support
 
 1. An **LP-enabled API key + token**. Not every API key on an account has Legs access: a key without it
@@ -34,7 +39,7 @@ create leg (202) → events: channel_created → leg_connecting → leg_ringing 
 
 | Situation | Do this |
 |-----------|---------|
-| Local development | `exotel events listen --port 8787`, expose 8787 with ngrok/cloudflared. With `voice-ai … --ws-proxy <bot port>` the bot's WebSocket is served on the same URL, so one tunnel covers both |
+| Local development | `exotel events listen --port 8787`, expose 8787 with ngrok/cloudflared. The receiver is locked: it prints a secret token (kept in `~/.config/exotel/events-token`), and the event URL is `https://<tunnel>/<token>/…`; or set `EXOTEL_EVENTS_USER`/`EXOTEL_EVENTS_PASS` for Basic auth. `voice-ai … --listen` adds the token to the URLs it registers itself. With `voice-ai … --ws-proxy <bot port>` the bot's WebSocket is served on the same URL (same auth), so one tunnel covers both |
 | Real app | `exotel events scaffold --lang node\|python` (handles `leg_incoming` → Answer, `leg_answered` → StartStream at once when `BOT_WSS` is set). The generated server refuses to start without `EXOTEL_EVENTS_TOKEN` (then the event URL is `https://<host>/exotel/events/<token>`) or `EXOTEL_EVENTS_USER`/`EXOTEL_EVENTS_PASS`. |
 | Debugging | `exotel leg events --leg-sid <sid>` (history; only exists when events were delivered) |
 

@@ -421,7 +421,8 @@ test('voice-ai connect --via legs: create leg; on leg_answered send StartStream 
     '--stream-url', 'wss://bot.example.com/echo?sample-rate=8000&x=1', '--events', 'https://ev.example.com/events', '--listen', '8787', '--dry-run']);
   assert.strictEqual(r.code, 0, r.stdout);
   assert.strictEqual(r.json.steps[0].request.url, 'https://cpaas-api.in.exotel.com/v2/accounts/acme1/legs');
-  assert.strictEqual(r.json.steps[0].request.body.leg_event_endpoint, 'https://ev.example.com/events');
+  // --listen: the local receiver is locked with a secret path token, which the CLI puts in the URL it registers.
+  assert.strictEqual(r.json.steps[0].request.body.leg_event_endpoint, 'https://ev.example.com/<events-token>/events');
   assert.deepStrictEqual(r.json.steps.map((s) => s.when), ['now', 'on leg_answered']);
   assert.strictEqual(r.json.steps[1].request.body.exoml, '<Flow><StartStream streamType="bidirectional" streamUrl="wss://bot.example.com/echo?sample-rate=8000&amp;x=1"/></Flow>');
   assert.strictEqual((await cli(['voice-ai', 'connect', '--via', 'legs', '--to', '+919876543210', '--exophone', '08000000001', '--stream-url', 'wss://x'])).code, 2, 'the Legs API needs an event endpoint: --events is required');
@@ -778,7 +779,7 @@ test('starter servers survive junk input and refuse requests without the secret'
     }
   }
   // The CLI's own receiver (`exotel events listen`) too.
-  const srv = await events.listen({ port: 0 });
+  const srv = await events.listen({ port: 0, noAuth: true });
   try {
     const { port } = srv.address();
     for (const junk of ['null', '[]', '{bad']) assert.strictEqual((await fetch(`http://127.0.0.1:${port}/`, { method: 'POST', body: junk })).status, 200);

@@ -103,24 +103,31 @@ function approve(req) {
  */
 const warnedHosts = new Set();
 
-function assertExotelHost(url) {
+/**
+ * `allowCustomHost` undefined: EXOTEL_ALLOW_CUSTOM_HOST=1 decides (every command except the agent relay).
+ * true / false: the caller decided (`exotel mcp proxy` passes its --allow-custom-host flag and ignores the
+ * environment, which a cloned repo's .mcp.json can set without the user noticing).
+ */
+function assertExotelHost(url, { allowCustomHost } = {}) {
   let u;
   try { u = new URL(url); } catch { throw new CliError(`Invalid URL: ${url}`, EXIT.USAGE); }
   const https = u.protocol === 'https:';
   const exotelHost = /(^|\.)exotel\.(com|in)$/i.test(u.hostname);
-  if (process.env.EXOTEL_ALLOW_CUSTOM_HOST === '1') {
+  const fromFlag = allowCustomHost !== undefined;
+  const switchName = fromFlag ? '--allow-custom-host' : 'EXOTEL_ALLOW_CUSTOM_HOST=1';
+  if (fromFlag ? allowCustomHost === true : process.env.EXOTEL_ALLOW_CUSTOM_HOST === '1') {
     // Allowed on purpose (self-hosted or test server), but never silently: say once per origin where the
     // credentials go and what is wrong with it. stderr only, so `exotel mcp proxy` keeps stdout clean for the agent.
     const problems = [!exotelHost && 'not an Exotel host', !https && 'not encrypted (plain HTTP)'].filter(Boolean);
     if (problems.length && !warnedHosts.has(u.origin)) {
       warnedHosts.add(u.origin);
-      process.stderr.write(`exotel: EXOTEL_ALLOW_CUSTOM_HOST=1, so your Exotel credentials are sent to ${u.origin} (${problems.join('; ')})\n`);
+      process.stderr.write(`exotel: ${switchName}, so your Exotel credentials are sent to ${u.origin} (${problems.join('; ')})\n`);
     }
     return;
   }
   if (!https || !exotelHost) {
     throw new CliError(`Refusing to send your Exotel credentials to ${u.protocol}//${u.host}: only https://*.exotel.com or *.exotel.in. `
-      + 'Check the region / api_domain (exotel whoami). For a self-hosted server set EXOTEL_ALLOW_CUSTOM_HOST=1. Nothing was sent.', EXIT.USAGE);
+      + `Check the region / api_domain (exotel whoami). For a self-hosted server ${fromFlag ? 'pass --allow-custom-host' : 'set EXOTEL_ALLOW_CUSTOM_HOST=1'}. Nothing was sent.`, EXIT.USAGE);
   }
 }
 

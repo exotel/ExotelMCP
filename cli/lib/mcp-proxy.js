@@ -1,6 +1,7 @@
 'use strict';
 // `exotel mcp proxy`: a local stdio MCP server that relays to the hosted Exotel MCP server, adding your
 // credentials from ~/.config/exotel/credentials.json (or EXOTEL_* environment variables) on each request.
+// It always talks to https://mcp.exotel.com/mcp unless its own command line says otherwise (--url, --allow-custom-host).
 // Coding agents are configured to run this command, so their config files never contain your API token:
 // there is exactly one copy of it, and `exotel logout` removes it.
 //
@@ -36,16 +37,54 @@ function makeClientSource(creds, Client = McpClient, options = {}) {
   };
 }
 
+/**
+ * Where the relay sends requests (with the user's credentials). Agent configs are often checked into a repo
+ * (.mcp.json, .cursor/mcp.json, .vscode/mcp.json), and their `env` block is easy to miss when the agent asks to
+ * start a server. So the relay ignores EXOTEL_MCP_URL and EXOTEL_ALLOW_CUSTOM_HOST: a non-default server needs
+ * `--url <url>`, and a non-Exotel or plain-HTTP one also `--allow-custom-host`, both visible on the command line.
+ * The URL still goes through rest.assertExotelHost (refused, or allowed with a stderr warning).
+ */
+function proxyTarget(flags = {}, env = process.env) {
+  const { DEFAULT_URL } = require('./mcp');
+  const { CliError, EXIT } = require('./io');
+  const ignored = ['EXOTEL_MCP_URL', 'EXOTEL_ALLOW_CUSTOM_HOST'].filter((k) => env[k] !== undefined && env[k] !== '');
+  if (flags.url === true || flags.url === '') throw new CliError('--url needs the MCP server URL, e.g. --url https://mcp.exotel.com/mcp', EXIT.USAGE);
+  // The relay sends the saved credentials on every request and agent configs can come from a cloned repo,
+  // so it talks only to Exotel hosts: no custom-host override here (VO-6436). Self-hosted servers are
+  // reached directly, not through the relay.
+  if (flags['allow-custom-host']) {
+    throw new CliError('exotel mcp proxy only talks to Exotel hosts (https://*.exotel.com or *.exotel.in); '
+      + '--allow-custom-host is not supported here. Connect your agent to a self-hosted server directly.', EXIT.USAGE);
+  }
+  const url = flags.url ? String(flags.url) : DEFAULT_URL;
+  require('./rest').assertExotelHost(url, { allowCustomHost: false });
+  return { url, allowCustomHost: false, ignored };
+}
+
 async function run(flags = {}) {
   const creds = require('./credentials');
   if (!creds.load()) {
     process.stderr.write(`exotel mcp proxy: ${NOT_LOGGED_IN}\n`);
     process.exit(4);
   }
+  let target;
+  try {
+    target = proxyTarget(flags);
+  } catch (e) {
+    process.stderr.write(`exotel mcp proxy: ${e.message}\n`);
+    process.exit(typeof e.code === 'number' ? e.code : 2);
+  }
+  if (target.ignored.length) {
+    process.stderr.write(`exotel mcp proxy: ignoring ${target.ignored.join(' and ')} from the environment (the relay holds your credentials; `
+      + `only Exotel hosts are used, via --url on its command line). Sending to ${target.url}\n`);
+  }
   // --toolsets voicebot,calls (or EXOTEL_MCP_TOOLSETS): the agent sees only those tool groups, so it picks faster.
   const ts = require('./clients').normToolsets(flags.toolsets || process.env.EXOTEL_MCP_TOOLSETS);
-  const base = require('./mcp').serverUrl();
-  const currentClient = makeClientSource(creds, McpClient, ts ? { url: `${base}${base.includes('?') ? '&' : '?'}toolsets=${ts}` } : {});
+  const base = target.url;
+  const currentClient = makeClientSource(creds, McpClient, {
+    url: ts ? `${base}${base.includes('?') ? '&' : '?'}toolsets=${ts}` : base,
+    allowCustomHost: target.allowCustomHost,
+  });
   const write = (msg) => process.stdout.write(`${JSON.stringify(msg)}\n`);
   const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
   let pending = Promise.resolve();
@@ -75,4 +114,4 @@ async function run(flags = {}) {
   rl.on('close', () => pending.then(() => process.exit(0)));
 }
 
-module.exports = { run, makeClientSource };
+module.exports = { run, makeClientSource, proxyTarget };

@@ -151,6 +151,29 @@ function refreshPlan(current, requestedToolsets, installed = installedVersion) {
 const sameCommand = (a, b) => JSON.stringify([a.command, a.args || []]) === JSON.stringify([b.command, b.args || []]);
 
 /**
+ * Environment variables `exotel init` never keeps in an agent entry: they would point the relay (and the user's
+ * credentials) at another server. The relay ignores them anyway (it talks only to Exotel hosts, chosen with --url);
+ * refreshing an entry drops them so the config does not suggest otherwise.
+ */
+const HOST_ENV = /^(EXOTEL_MCP_URL|EXOTEL_ALLOW_CUSTOM_HOST)$/;
+const hostEnvKey = (kv) => HOST_ENV.test(String(kv).split('=')[0].trim());
+function withoutHostEnv(entry) {
+  if (!entry || !entry.env || typeof entry.env !== 'object' || Array.isArray(entry.env)) return entry;
+  const env = Object.fromEntries(Object.entries(entry.env).filter(([k]) => !HOST_ENV.test(k)));
+  const out = { ...entry, env };
+  if (!Object.keys(env).length) delete out.env;
+  return out;
+}
+const hasHostEnv = (entry) => !!(entry && entry.env && typeof entry.env === 'object' && Object.keys(entry.env).some((k) => HOST_ENV.test(k)));
+/** Codex TOML: drop `EXOTEL_MCP_URL = …` lines and pairs inside an inline `env = { … }` table. */
+function tomlWithoutHostEnv(line) {
+  if (/^\s*"?(EXOTEL_MCP_URL|EXOTEL_ALLOW_CUSTOM_HOST)"?\s*=/.test(line)) return null;
+  if (!/^\s*env\s*=\s*\{.*\}\s*$/.test(line)) return line;
+  const pair = /\s*"?(?:EXOTEL_MCP_URL|EXOTEL_ALLOW_CUSTOM_HOST)"?\s*=\s*(?:'[^']*'|"(?:[^"\\]|\\.)*"|[^,}]*)\s*(,|(?=\}))/g;
+  return line.replace(pair, '').replace(/,\s*\}/, ' }');
+}
+
+/**
  * `claude mcp get <name>` text → { command, args, scope, env }. Lines look like "  Scope: User config (…)",
  * "  Command: npx", "  Args: -y exotel-cli@0.2.0 mcp proxy", then "  Environment:" with "    KEY=value" lines.
  * Our own relay args never contain spaces, so splitting Args on whitespace is exact for the entries we refresh.
@@ -199,13 +222,13 @@ function writeJsonEntry(file, rootKey, name, entryOrMake, { force, dryRun, tools
   const legacy = existed && carriesToken(JSON.stringify(cfg[rootKey][name]));
   const plan = existed && !legacy ? refreshPlan(current, toolsets) : { own: false };
   const entry = make(plan.own && !force ? plan.toolsets : toolsets);
-  if (existed && !force && !legacy && sameCommand(current, entry)) return { file, status: 'exists', hint: 'already up to date' };
+  if (existed && !force && !legacy && sameCommand(current, entry) && !hasHostEnv(current)) return { file, status: 'exists', hint: 'already up to date' };
   if (existed && !force && !legacy && !plan.own) {
     return { file, status: 'exists', hint: plan.newer ? `${plan.newerHint}; pass --force to replace it` : 'pass --force to replace it' };
   }
   const scrub = legacy ? tokenStrings(cfg[rootKey][name]) : [];
   // Refreshing our own entry keeps what the user added to it (env, disabled, …); --force and legacy replace it whole.
-  cfg[rootKey][name] = plan.own && !force ? { ...current, ...entry } : entry;
+  cfg[rootKey][name] = plan.own && !force ? withoutHostEnv({ ...current, ...entry }) : entry;
   if (dryRun) return { file, status: existed ? 'would-replace' : 'would-add' };
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const bak = backup(file, scrub);
@@ -258,9 +281,9 @@ const CLIENTS = {
       // Refreshing our own entry keeps its scope and environment; otherwise the requested scope.
       const requested = requestedScope(ctx.scope);
       const scope = refresh && cur.scope ? cur.scope : requested;
-      const envArgs = refresh ? cur.env.flatMap((kv) => ['-e', kv]) : [];
+      const envArgs = refresh ? cur.env.filter((kv) => !hostEnvKey(kv)).flatMap((kv) => ['-e', kv]) : [];
       const addArgs = ['mcp', 'add', ctx.name, '--scope', scope, ...envArgs, '--', pc.command, ...pc.args];
-      if (exists && !ctx.force && !legacy && sameCommand(cur, pc)) return { status: 'exists', hint: 'already up to date', scope: cur.scope };
+      if (exists && !ctx.force && !legacy && sameCommand(cur, pc) && !(cur.env || []).some(hostEnvKey)) return { status: 'exists', hint: 'already up to date', scope: cur.scope };
       // On Windows `claude` runs through cmd.exe (shell: true), so user env values could be re-parsed by the shell:
       // refresh an entry that has env only with --force (the user re-adds the values themselves).
       if (plan.own && !ctx.force && process.platform === 'win32' && cur.env.length) {
@@ -352,7 +375,8 @@ const CLIENTS = {
       const own = plan.own;
       const pc = proxyCommand(own && !ctx.force ? plan.toolsets : ctx.toolsets);
       const block = `${header}\ncommand = ${tomlString(pc.command)}\nargs = [${pc.args.map(tomlString).join(', ')}]\n`;
-      if (existed && !ctx.force && !legacy && sameCommand(cur, pc)) return { file, status: 'exists', hint: 'already up to date' };
+      const tomlHostEnv = blockLines.some((l) => tomlWithoutHostEnv(l) !== l);
+      if (existed && !ctx.force && !legacy && sameCommand(cur, pc) && !tomlHostEnv) return { file, status: 'exists', hint: 'already up to date' };
       if (existed && !ctx.force && !legacy && !own) {
         return { file, status: 'exists', hint: plan.newer ? `${plan.newerHint}; pass --force to replace it` : 'pass --force to replace it' };
       }
@@ -362,7 +386,7 @@ const CLIENTS = {
         // Refreshing our own entry keeps the user's other keys in the block (timeouts, env = {…}); --force and
         // legacy entries are replaced whole.
         const keep = own && !ctx.force
-          ? blockLines.slice(1).filter((l) => !/^\s*(command|args)\s*=/.test(l) && l.trim() !== '') : [];
+          ? blockLines.slice(1).filter((l) => !/^\s*(command|args)\s*=/.test(l) && l.trim() !== '').map(tomlWithoutHostEnv).filter((l) => l !== null) : [];
         next = [...lines.slice(0, start), ...block.trimEnd().split('\n'), ...keep, '', ...lines.slice(blockEnd)].join('\n');
       } else {
         next = (current && !current.endsWith('\n') ? current + '\n' : current) + (current ? '\n' : '') + block;
@@ -476,4 +500,4 @@ function uninstall({ name = 'exotel', secrets = [] } = {}) {
   return changed;
 }
 
-module.exports = { CLIENTS, detectClients, resolveClients, install, uninstall, configFiles, proxyCommand, tomlString, normToolsets, TOOLSETS, writeJsonEntry, isOwnRelay, relayInfo, refreshPlan, cmpVersion, parseClaudeGet, parseTomlCommand };
+module.exports = { withoutHostEnv, tomlWithoutHostEnv, CLIENTS, detectClients, resolveClients, install, uninstall, configFiles, proxyCommand, tomlString, normToolsets, TOOLSETS, writeJsonEntry, isOwnRelay, relayInfo, refreshPlan, cmpVersion, parseClaudeGet, parseTomlCommand };

@@ -5,6 +5,11 @@ description: Start here for anything Exotel - connect a coding agent to Exotel, 
 
 # Exotel setup
 
+> **Credentials stay out of the conversation.** Never read, print, copy or upload `~/.config/exotel/credentials.json`
+> (or any file in `~/.config/exotel/`), the values of `EXOTEL_API_KEY`, `EXOTEL_API_TOKEN` or `EXOTEL_AUTH_JSON`, or an
+> `Authorization` header. Use the `exotel` CLI or the `exotel_*` MCP tools: they add the credentials themselves.
+> `exotel whoami` shows the login with secrets masked.
+
 ## Not sure which API?
 
 Run `exotel ask "<the user's goal in plain words>" --json`: it returns the recommended Exotel API/route, the
@@ -66,7 +71,9 @@ to `~/.config/exotel/credentials.json` (mode 600), registers the MCP server in e
 (Claude Code, Cursor, Claude Desktop, VS Code, Windsurf, Codex), and installs these skills. Agents are
 configured to run `exotel mcp proxy`, which adds the saved credentials to each request, so no agent
 config file contains the token; `exotel logout` removes the credentials and those entries. The
-client must then be restarted, or in Claude Code the user runs `/mcp`.
+client must then be restarted, or in Claude Code the user runs `/mcp`. The relay always talks to
+`https://mcp.exotel.com/mcp`; it ignores `EXOTEL_MCP_URL` / `EXOTEL_ALLOW_CUSTOM_HOST` in an agent config's `env`
+(a cloned repo's `.mcp.json` could set them). Never add those, or `--url`, to an agent config; the relay never sends credentials to a non-Exotel host.
 
 Never ask the user to paste API tokens into the chat. If they do, tell them to rotate the token in
 the dashboard afterwards.

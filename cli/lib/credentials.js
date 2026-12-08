@@ -92,8 +92,38 @@ function load() {
 function loadFile() {
   const file = credentialsPath();
   if (!fs.existsSync(file)) return null;
+  tighten(file);
   const auth = JSON.parse(fs.readFileSync(file, 'utf8'));
   return { auth, source: file };
+}
+
+/** The default config directory (~/.config/exotel or $XDG_CONFIG_HOME/exotel), which the CLI owns outright. */
+function defaultConfigDir() {
+  return path.join(process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config'), 'exotel');
+}
+
+/**
+ * Keep the credentials private: the file 0600 and its directory 0700, re-tightened when something (a backup
+ * restore, a copy, a umask) loosened them. Only paths owned by the current user are changed. A directory chosen
+ * with EXOTEL_CONFIG_DIR may be shared (/tmp, a project dir), so only the default directory is chmod-ed (the 0600
+ * file is what protects the contents). A file the CLI cannot fix gets a warning on stderr.
+ * No-op on Windows (no POSIX modes; the file lives under the user's profile).
+ */
+function tighten(file, { platform = process.platform } = {}) {
+  if (platform === 'win32') return;
+  const uid = typeof process.getuid === 'function' ? process.getuid() : null;
+  const fix = (p, want, warn) => {
+    let st;
+    try { st = fs.statSync(p); } catch { return; }
+    if ((st.mode & 0o777 & ~want) === 0) return;
+    if (uid === null || st.uid === uid) {
+      try { fs.chmodSync(p, want); return; } catch { /* fall through to the warning */ }
+    }
+    if (warn) process.stderr.write(`exotel: ${p} is readable by other users (mode ${(st.mode & 0o777).toString(8)}); run: chmod ${want.toString(8)} ${p}\n`);
+  };
+  const dir = path.dirname(file);
+  if (path.resolve(dir) === path.resolve(defaultConfigDir())) fix(dir, 0o700, false);
+  fix(file, 0o600, true);
 }
 
 function save(auth) {
@@ -104,6 +134,7 @@ function save(auth) {
   fs.writeFileSync(tmp, JSON.stringify(auth, null, 2) + '\n', { mode: 0o600 });
   fs.renameSync(tmp, file);
   fs.chmodSync(file, 0o600);
+  tighten(file);
   return file;
 }
 
@@ -160,5 +191,5 @@ async function verify(auth, { timeoutMs = 15000 } = {}) {
 }
 
 module.exports = {
-  REGIONS, configDir, credentialsPath, buildAuth, fromEnv, load, loadFile, save, remove, mask, products, apiKeyPair, verify,
+  REGIONS, configDir, credentialsPath, tighten, buildAuth, fromEnv, load, loadFile, save, remove, mask, products, apiKeyPair, verify,
 };

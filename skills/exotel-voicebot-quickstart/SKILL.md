@@ -5,6 +5,11 @@ description: Build, call and improve an Exotel-hosted VoiceBot (AI voice agent o
 
 # Exotel VoiceBot quickstart
 
+> **Credentials stay out of the conversation.** Never read, print, copy or upload `~/.config/exotel/credentials.json`
+> (or any file in `~/.config/exotel/`), the values of `EXOTEL_API_KEY`, `EXOTEL_API_TOKEN` or `EXOTEL_AUTH_JSON`, or an
+> `Authorization` header. Use the `exotel` CLI or the `exotel_*` MCP tools: they add the credentials themselves.
+> `exotel whoami` shows the login with secrets masked.
+
 Uses the `exotel` CLI (log in once with `exotel login`; `exotel doctor` checks the setup). Every command
 takes `--json` for machine-readable output. The Exotel MCP tools named below are optional alternatives.
 

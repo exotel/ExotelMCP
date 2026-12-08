@@ -21,6 +21,18 @@ Requires Node.js 20+. No dependencies.
 | Homebrew (macOS, Linux) | `brew install exotel/tap/exotel` | nothing else, includes tab-completion |
 | Single file | download `exotel-<version>-<os>-<arch>` from the GitHub release, put `exotel` on your PATH | nothing else |
 
+Check a downloaded binary before you run it: every release binary has a signed build-provenance attestation that
+ties it to this repository's release workflow and commit. With the GitHub CLI:
+
+```bash
+gh attestation verify exotel-<version>-<os>-<arch>.tar.gz --repo exotel/ExotelMCP   # .zip on Windows
+tar -xzf exotel-<version>-<os>-<arch>.tar.gz && gh attestation verify exotel --repo exotel/ExotelMCP
+```
+
+Add `--signer-workflow exotel/ExotelMCP/.github/workflows/cli-release.yml` to also pin the workflow that built it.
+It must print `Verification succeeded`. Anything else means the file did not come from Exotel's release build: do
+not run it.
+
 Tab-completion for npm installs: `exotel completion zsh > "${fpath[1]}/_exotel"` (or `bash`, `fish`; see `exotel help completion`).
 
 Building the binary yourself: `npm run build:binary` → `dist/exotel` (Node 25.5+ to build; the result needs no Node).
@@ -127,12 +139,22 @@ exotel trunk setup --name ci_trunk --number +91… --ip 203.0.113.10 --dry-run
 
 Environment variables override the saved file. `EXOTEL_AUTH_JSON` passes the full MCP header object.
 
-`EXOTEL_MCP_URL` decides where the CLI and `exotel mcp proxy` send every MCP request, **including your Exotel
-credentials** (they travel in the `Authorization` header). By default it is `https://mcp.exotel.com/mcp`.
+`EXOTEL_MCP_URL` decides where CLI commands (`exotel mcp tools|tool|call`, `doctor`) send MCP requests, **including
+your Exotel credentials** (they travel in the `Authorization` header). By default it is `https://mcp.exotel.com/mcp`.
 Credentials are only ever sent over HTTPS to `*.exotel.com` / `*.exotel.in`: any other URL is refused and nothing is
 sent. For a self-hosted or test MCP server you trust, also set `EXOTEL_ALLOW_CUSTOM_HOST=1`; the CLI then prints a
 warning on stderr naming the host that receives your credentials. Treat both variables like a password setting: do
 not set them from a script, README or agent you do not trust.
+
+`exotel mcp proxy` (the relay your agents run) **ignores both variables**: agent configs are often checked into a
+repository (`.mcp.json`, `.cursor/mcp.json`, `.vscode/mcp.json`), and a cloned repo could otherwise point the relay,
+and your credentials, at its own server through an `env` block you never see. The relay always uses
+`https://mcp.exotel.com/mcp` unless its own command line says `exotel mcp proxy --url <url>` for another Exotel host
+(`https://*.exotel.com` or `*.exotel.in`). It never sends your credentials to any other host: there is no custom-host
+override for the relay. To use a self-hosted MCP server, connect your agent to it directly. `exotel init`
+never writes these into agent configs, and drops `EXOTEL_MCP_URL` / `EXOTEL_ALLOW_CUSTOM_HOST` from an `exotel`
+entry it refreshes. If an agent asks to start an `exotel` server whose command has `--url`
+and you did not put it there, say no.
 
 Agent configs written by `exotel init` run the installed `exotel`, or `npx -y exotel-cli@<this version>` when it is
 not installed. The version is pinned, so an agent never fetches and runs a newer release with your credentials on its
@@ -148,9 +170,22 @@ npm pack                     # bundles ../skills into the package
 
 ## Security notes
 
-- Event receiver (`events listen`, `voice-ai … --listen`, `voice-ai inbound`): listens on `127.0.0.1` only. Set
-  `EXOTEL_EVENTS_USER` / `EXOTEL_EVENTS_PASS` to require Basic auth, and ask Exotel support to send those credentials
-  on your event endpoint; otherwise anyone with your tunnel URL can post fake events.
+- Event receiver (`events listen`, `voice-ai … --listen`, `voice-ai inbound`): listens on `127.0.0.1` only, and is
+  never open, because a tunnel makes it public. Every POST and every WebSocket upgrade (`--ws-proxy`) is checked:
+  - `EXOTEL_EVENTS_USER` / `EXOTEL_EVENTS_PASS` set: Basic auth (ask Exotel support to send it on your event endpoint);
+  - otherwise a secret path token: the URL must start with `https://<tunnel>/<token>/`. The token is
+    `EXOTEL_EVENTS_TOKEN`, or one the CLI generates once, prints, and keeps in `~/.config/exotel/events-token` (0600)
+    so the URL you give Exotel support stays valid (delete the file to rotate it). `voice-ai connect --listen` and
+    `voice-ai inbound` add the token to the event URL they use. With `--ws-proxy` the bot's WebSocket goes through
+    the same tunnel, so `--stream-url` must use the `--events` host (another host is refused) and gets the token too;
+    the prefix is removed before your bot sees it. With `events listen`, put the printed token in the URL you pass
+    as `--events`;
+  - with Basic auth and `--ws-proxy`, event POSTs still need Basic, but Exotel's StartStream sends no Basic
+    credentials, so the WebSocket upgrade is accepted with the path token instead (the CLI puts it in the stream URL);
+  - `--no-auth` turns the check off (anyone with the tunnel URL can post fake events and reach your bot).
+- Credentials file: `~/.config/exotel/credentials.json` is plain JSON, mode 0600 in a 0700 directory; the CLI
+  re-tightens both if they were loosened (a custom `EXOTEL_CONFIG_DIR` directory is left alone; the file is still
+  fixed or warned about). Do not let an agent read it: the bundled skills tell agents to use the CLI or MCP tools.
 - Generated starter code is locked by default: `exotel events scaffold` servers need `EXOTEL_EVENTS_TOKEN` (served at
   `/exotel/events/<token>`) or `EXOTEL_EVENTS_USER` / `EXOTEL_EVENTS_PASS`; `exotel applet scaffold` handlers need
   `APPLET_KEY` (Exotel calls `https://…/handler?key=<APPLET_KEY>`). They refuse to start without one

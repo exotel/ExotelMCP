@@ -5,6 +5,11 @@ description: Run outbound call campaigns on Exotel - call a list of numbers thro
 
 # Exotel outbound call campaigns
 
+> **Credentials stay out of the conversation.** Never read, print, copy or upload `~/.config/exotel/credentials.json`
+> (or any file in `~/.config/exotel/`), the values of `EXOTEL_API_KEY`, `EXOTEL_API_TOKEN` or `EXOTEL_AUTH_JSON`, or an
+> `Authorization` header. Use the `exotel` CLI or the `exotel_*` MCP tools: they add the credentials themselves.
+> `exotel whoami` shows the login with secrets masked.
+
 API: `/v2/accounts/{sid}/campaigns` (contacts in `/lists` and `/contacts`). Every campaign calls real people
 and is billed: show the user the numbers (count + a sample), caller ID, content and schedule, and get a yes.
 

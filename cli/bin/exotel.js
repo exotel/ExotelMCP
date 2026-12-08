@@ -15,7 +15,7 @@ const { EXIT, CliError, setJson, isJson, out, info, interactive, ask, confirm: c
 
 const BOOLEAN_FLAGS = new Set(['quiet', 
   'json', 'yes', 'y', 'dry-run', 'force', 'project', 'help', 'h', 'version', 'no-verify', 'wait', 'reveal', 'keep-agents', 'no-follow',
-  'record', 'no-wait', 'no-skills', 'no-mcp', 'show', 'sms', 'amd', 'async-amd', 'no-record', 'key-stdin', 'offline', 'list', 'refresh', 'details', 'absorb-dtmf', 'password-stdin', 'api-token-stdin',
+  'record', 'no-wait', 'no-skills', 'no-mcp', 'show', 'sms', 'amd', 'async-amd', 'no-record', 'key-stdin', 'offline', 'list', 'refresh', 'details', 'absorb-dtmf', 'password-stdin', 'api-token-stdin', 'allow-custom-host', 'no-auth',
 ]);
 
 function parseArgs(argv) {
@@ -575,7 +575,7 @@ EVERYTHING ELSE
 FLAGS   --json  --dry-run  --yes/-y  --force
 EXIT    0 ok · 1 error · 2 usage · 3 confirmation needed · 4 not logged in
 ENV     EXOTEL_ACCOUNT_SID EXOTEL_API_KEY EXOTEL_API_TOKEN EXOTEL_API_BASE_URL EXOTEL_CALLER_ID
-        EXOTEL_AUTH_JSON EXOTEL_MCP_URL EXOTEL_CONFIG_DIR
+        EXOTEL_AUTH_JSON EXOTEL_MCP_URL (not used by "mcp proxy": --url) EXOTEL_CONFIG_DIR
         EXOTEL_ALLOW_CUSTOM_HOST=1 (credentials go only to https://*.exotel.com / *.exotel.in otherwise)`;
 
 const SUBHELP = {

@@ -39,7 +39,8 @@ exotel bridge leave --leg-sid <leg_sid>                                        (
 exotel bridge action --bridge-sid <bridge_sid> (--file flow.xml | --xml …)     (plays/records for everyone on the bridge)
 
 Events
-exotel events listen [--port 8080] [--log events.jsonl] [--ws-proxy <bot port>]   local receiver (+ bot WebSocket on the same port)
+exotel events listen [--port 8080] [--log events.jsonl] [--ws-proxy <bot port>] [--no-auth]   local receiver (+ bot WebSocket on the same port);
+  needs EXOTEL_EVENTS_USER/PASS (Basic) or a secret path https://<tunnel>/<token>/ (token generated once, or EXOTEL_EVENTS_TOKEN)
 exotel events scaffold --lang node|python [--dir .]          starter endpoint code`;
 
 const INCLUDE = { bridge: 'bridge_status', recording: 'recording_status', tx_audio: 'tx_audio_status', rx_audio: 'rx_audio_status', hold: 'hold_status', gather: 'gather_status', play: 'play_status' };
@@ -217,15 +218,17 @@ async function eventsCmd(sub, flags) {
   if (sub === 'listen') {
     const port = Number(opt(flags, 'port', /^\d{2,5}$/) || 8080);
     const logFile = flags.log && flags.log !== true ? String(flags.log) : undefined;
+    const wsProxyPort = flags['ws-proxy'] ? Number(need(flags, 'ws-proxy', /^\d{2,5}$/, 'local bot port')) : undefined;
+    const evAuth = wsProxyPort ? ev.authForWsProxy(flags) : ev.authFromEnv(flags); // Basic mode: the stream still needs the path token
     const server = await ev.listen({
       port, host: flags.host && flags.host !== true ? String(flags.host) : '127.0.0.1',
-      ...ev.authFromEnv(), logFile,
-      wsProxyPort: flags['ws-proxy'] ? Number(need(flags, 'ws-proxy', /^\d{2,5}$/, 'local bot port')) : undefined,
+      ...evAuth, logFile, wsProxyPort,
       onEvent: (r) => (require('../io').isJson() ? process.stdout.write(JSON.stringify(r) + '\n') : process.stdout.write(ev.summarize(r) + '\n')),
     });
     info(`Listening for Exotel events on http://${server.address().address}:${server.address().port}/ (acks 200 immediately).
 Exotel needs a public HTTPS URL: expose this port (e.g. \`ngrok http ${port}\` or \`cloudflared tunnel --url http://localhost:${port}\`)
 and pass that https URL as --events. Exotel callbacks come from ${ev.EXOTEL_SOURCE_IPS.join(', ')}.${logFile ? `\nLogging to ${logFile}` : ''}
+${ev.authHint(evAuth, wsProxyPort)}
 Ctrl+C to stop.`);
     await new Promise((resolve) => {
       process.on('SIGINT', () => server.close(resolve));
