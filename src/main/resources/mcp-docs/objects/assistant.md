@@ -22,7 +22,7 @@ Several bots can share one assistant.
 | `persona_id` | no | Persona to apply (see below). Agents can also carry their own `persona_id` |
 | `intent_detection_config` | no | `{"enabled": true, "language": "english", "execution_stage": "PRE", "intents": [{"name", "description"}], "max_consecutive_terminal_intents": 3}` |
 | `agents` | yes, 1-10 | See below |
-| `mcp_servers` | no | Leave out for tools-server tools: the platform attaches the account's tools-server when any agent has `mcp_tools`. Never list `tool_server` or the Exotel MCP server URL here; a bot cannot call the management server (rejected with `MCP_WIRING_REJECTED`) |
+| `mcp_servers` | no | Leave out for tools-server tools: the platform attaches the account's tools-server when any agent has `mcp_tools`. Never list `tool_server` or the Exotel MCP server URL here; a bot cannot call the management server (rejected with `MCP_WIRING_REJECTED`). Any other `url` must be a public `https://` URL (else `UNSAFE_URL`) |
 
 `initialization_params` limits: `temperature` 0.0-1.0, `timeout` above 0 and at most 30 seconds.
 For voice keep temperature at 0.3 or lower and the timeout short; a slow turn makes callers talk

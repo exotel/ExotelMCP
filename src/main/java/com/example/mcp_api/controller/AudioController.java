@@ -1,5 +1,6 @@
 package com.example.mcp_api.controller;
 
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import com.example.mcp_api.service.AudioPlayerService;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
@@ -18,6 +19,8 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.Map;
 
+/** Demo audio player: a bean only when exotel.audio.player.enabled=true (default off, VO-6436). */
+@ConditionalOnProperty(name = "exotel.audio.player.enabled", havingValue = "true")
 @RestController
 @RequestMapping("/audio")
 public class AudioController {
@@ -27,7 +30,7 @@ public class AudioController {
     @Autowired
     private AudioPlayerService audioPlayerService;
     
-    @Value("${audio.player.directory:/Users/ankitkhantwal/Downloads/audio-player-mcp/Music}")
+    @Value("${audio.player.directory:${java.io.tmpdir}/exotel-mcp-audio}")
     private String audioDirectoryPath;
     
     @GetMapping("/status")
@@ -129,11 +132,33 @@ public class AudioController {
             @RequestParam(required = false) String file,
             @RequestParam(required = false) String url) {
         
+        if (url != null && !isSafeAudioUrl(url)) {
+            return ResponseEntity.badRequest()
+                .contentType(MediaType.TEXT_PLAIN)
+                .body("url must be an https:// URL with no spaces, quotes or angle brackets");
+        }
+        
         String html = generateAudioPlayerHTML(file, url);
         
         return ResponseEntity.ok()
             .contentType(MediaType.TEXT_HTML)
+            .header("X-Content-Type-Options", "nosniff")
             .body(html);
+    }
+    
+    /** Only https:// URLs with a host; no javascript:, data: or other schemes, and nothing that can break out of HTML. */
+    static boolean isSafeAudioUrl(String url) {
+        if (url.length() > 2048 || !url.regionMatches(true, 0, "https://", 0, 8)) return false;
+        for (int i = 0; i < url.length(); i++) {
+            char c = url.charAt(i);
+            if (c <= 0x20 || c == 0x7f || "\"'<>`\\".indexOf(c) >= 0) return false;
+        }
+        try {
+            java.net.URI uri = new java.net.URI(url);
+            return "https".equalsIgnoreCase(uri.getScheme()) && uri.getHost() != null && !uri.getHost().isBlank();
+        } catch (java.net.URISyntaxException e) {
+            return false;
+        }
     }
     
     private String generateAudioPlayerHTML(String file, String url) {
@@ -177,7 +202,7 @@ public class AudioController {
         // URL input
         html.append("        <div class=\"player-section\">\n");
         html.append("            <h3>Play from URL</h3>\n");
-        html.append("            <input type=\"text\" id=\"urlInput\" placeholder=\"Enter audio URL (http://...)\" value=\"").append(url != null ? url : "").append("\">\n");
+        html.append("            <input type=\"text\" id=\"urlInput\" placeholder=\"Enter audio URL (https://...)\" value=\"").append(url != null ? org.springframework.web.util.HtmlUtils.htmlEscape(url) : "").append("\">\n");
         html.append("            <button onclick=\"playFromUrl()\">Play URL</button>\n");
         html.append("        </div>\n");
         
@@ -205,7 +230,7 @@ public class AudioController {
         html.append("            \n");
         html.append("            function playFromUrl() {\n");
         html.append("                const url = document.getElementById('urlInput').value;\n");
-        html.append("                if (url) {\n");
+        html.append("                if (url && url.toLowerCase().startsWith('https://')) {\n");
         html.append("                    player.src = url;\n");
         html.append("                    updateStatus('Loading: ' + url);\n");
         html.append("                    player.load();\n");
@@ -224,18 +249,23 @@ public class AudioController {
         html.append("                    .then(response => response.json())\n");
         html.append("                    .then(data => {\n");
         html.append("                        const fileList = document.getElementById('fileList');\n");
+        html.append("                        if (!fileList) return;\n");
         html.append("                        if (data.status === 'success' && data.files.length > 0) {\n");
-        html.append("                            fileList.innerHTML = data.files.map(file => \n");
-        html.append("                                `<div class=\"file-item\" onclick=\"playFile('${file.filename}')\">\n");
-        html.append("                                    🎵 ${file.filename} (${file.size_mb} MB)\n");
-        html.append("                                </div>`\n");
-        html.append("                            ).join('');\n");
+        html.append("                            fileList.replaceChildren(...data.files.map(file => {\n");
+        html.append("                                const name = typeof file === 'string' ? file : file.filename;\n");
+        html.append("                                const item = document.createElement('div');\n");
+        html.append("                                item.className = 'file-item';\n");
+        html.append("                                item.textContent = '🎵 ' + name;\n");
+        html.append("                                item.addEventListener('click', () => playFile(name));\n");
+        html.append("                                return item;\n");
+        html.append("                            }));\n");
         html.append("                        } else {\n");
         html.append("                            fileList.innerHTML = '<p>No audio files found</p>';\n");
         html.append("                        }\n");
         html.append("                    })\n");
         html.append("                    .catch(error => {\n");
-        html.append("                        document.getElementById('fileList').innerHTML = '<p>Error loading files</p>';\n");
+        html.append("                        const fileList = document.getElementById('fileList');\n");
+        html.append("                        if (fileList) fileList.textContent = 'Error loading files';\n");
         html.append("                    });\n");
         html.append("            }\n");
         html.append("            \n");

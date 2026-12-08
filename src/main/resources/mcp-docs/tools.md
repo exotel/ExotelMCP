@@ -19,7 +19,7 @@ Classes: R = READ, D = DRAFT, L = LIVE, X = DESTRUCTIVE, C = CALL, E = EXECUTES 
 | `exotel_voicebot_bot_versions_list` | Versions, stable, split | R | `botId`, `limit` (50, max 100), `offset` | |
 | `exotel_voicebot_bot_version_promote` | Make vN stable at 100% | L | `botId`, `version`, `confirm` | Preview unless `confirm=true`. Also moves the shared assistant's stable. |
 | `exotel_voicebot_bot_traffic_set` | Split traffic | L | `botId`, `allocationJson` `{"v2":90,"v3":10}`, `confirm` | Whole numbers summing to 100. Preview unless `confirm=true`. |
-| `exotel_voicebot_delete` | Soft-delete a bot | X | `voiceBotId` | Bot stops taking calls. No restore tool. |
+| `exotel_voicebot_delete` | Soft-delete a bot | X | `voiceBotId`, `confirm` | Without `confirm=true`: preview only. Bot stops taking calls. No restore tool. |
 
 ## Assistants, models, voices, personas
 
@@ -40,10 +40,10 @@ Classes: R = READ, D = DRAFT, L = LIVE, X = DESTRUCTIVE, C = CALL, E = EXECUTES 
 
 | Tool | Does | Class | Key params | Notes |
 |---|---|---|---|---|
-| `exotel_voicebot_place_call` | Outbound call handled by a bot | C | `toNumber`, `voiceBotId`, `callerId`, `customField`, `record`, `statusCallback` | User's yes first. 10-digit numbers get +91. Returns a CallSid. |
+| `exotel_voicebot_place_call` | Outbound call handled by a bot | C | `toNumber`, `voiceBotId`, `callerId`, `customField`, `record`, `statusCallback`, `idempotency_key` | User's yes first. 10-digit numbers get +91. Returns a CallSid. The same request again while the first runs or within 30 s after it is refused; reuse one `idempotency_key` when retrying after a timeout (the first result comes back, no second call). |
 | `exotel_voicebot_call_status` | Call details | R | `callSid` | |
 | `exotel_voicebot_list_phone_numbers` | Account ExoPhones | R | none | Pick `callerId` here. |
-| `exotel_voicebot_conversations_list` | Conversations with filters | R | `botId`, `startDate`, `endDate`, `outcome`, `limit` (20, max 100), `offset`, `fields` | 90 days back. Transcripts ~16 KB per row. |
+| `exotel_voicebot_conversations_list` | Conversations with filters | R | `botId`, `startDate`, `endDate`, `outcome`, `limit` (20, max 100), `offset`, `fields` | 90 days back. Transcripts ~16 KB per row. Transcript and insight text is wrapped in `untrusted_content` tags. |
 
 ## Tools Extension routes (use the server's Tools Extension base)
 
@@ -55,7 +55,7 @@ Classes: R = READ, D = DRAFT, L = LIVE, X = DESTRUCTIVE, C = CALL, E = EXECUTES 
 | `exotel_voicebot_te_route_update` | New live version | L | `routeId`, `yaml`, `changeLog`, `httpMethod`, `pathSuffix`, `confirm` | Live at once for every caller. |
 | `exotel_voicebot_te_route_delete` | Soft-delete a route | X | `routeId`, `confirm` | Tools calling it fail at once. |
 | `exotel_voicebot_te_route_test` | Run once | E | `routeId`, `bodyJson`, `headersJson`, `queryParamsJson` | Outbound requests really happen. |
-| `exotel_voicebot_te_runs_get` | Run traces | R | `routeId`, `runId`, `sessionId`, `includeSteps` | |
+| `exotel_voicebot_te_runs_get` | Run traces | R | `routeId`, `runId`, `sessionId`, `includeSteps` | Trace text is wrapped in `untrusted_content` tags. |
 | `exotel_voicebot_te_route_attach_as_tool` | Wrap a route as an openapi tool | D | `routeId`, `toolName`, `description`, `inputSchemaJson` | Tool starts inactive. |
 
 ## Tools Server (tenant = account SID)
@@ -72,14 +72,14 @@ Classes: R = READ, D = DRAFT, L = LIVE, X = DESTRUCTIVE, C = CALL, E = EXECUTES 
 | `exotel_tools_server_table_list` / `exotel_tools_server_table_get` | Data tables | R | `limit`, `offset` / `tableId` | |
 | `exotel_tools_server_table_create` | New table | D | `name`, `description`, `columnsJson` | |
 | `exotel_tools_server_table_update` | Rename or change columns | L | `tableId`, `name`, `description`, `columnsJson` | |
-| `exotel_tools_server_table_delete` | Delete table and rows | X | `tableId` | Tabular tools on it stop working. |
+| `exotel_tools_server_table_delete` | Delete table and rows | X | `tableId`, `confirm` | Without `confirm=true`: preview only. Tabular tools on it stop working. |
 | `exotel_tools_server_table_row_list` / `exotel_tools_server_table_row_get` | Rows | R | `tableId`, `limit` (50, max 500), `offset` / `rowId` | |
 | `exotel_tools_server_table_row_create` / `exotel_tools_server_table_row_update` | Add or edit rows | L | `tableId`, `rowsJson` (array) / `rowId`, `dataJson` | Live at once. |
-| `exotel_tools_server_table_row_delete` | Delete a row | X | `tableId`, `rowId` | |
+| `exotel_tools_server_table_row_delete` | Delete a row | X | `tableId`, `rowId`, `confirm` | Without `confirm=true`: preview only. |
 | `exotel_tools_server_corpus_list` / `exotel_tools_server_corpus_get` | Knowledge corpora | R | `limit`, `offset`, `status`, `fromDate`, `toDate` / `corpusId` | |
 | `exotel_tools_server_corpus_create` | Corpus from text docs | D | `name`, `description`, `documentsJson`, `similarityTopK` (1-100, 10) | .txt/.md, 10 files and 1 MB per call. Async. |
 | `exotel_tools_server_corpus_documents_update` | Add or remove documents | L | `corpusId`, `addDocumentsJson`, `deleteDocumentIds`, `confirm` | Changes answers for every bot using it. Removing needs `confirm=true` (preview first). |
-| `exotel_tools_server_corpus_delete` | Delete corpus | X | `corpusId` | Knowledge tools on it stop working. |
+| `exotel_tools_server_corpus_delete` | Delete corpus | X | `corpusId`, `confirm` | Without `confirm=true`: preview only. Knowledge tools on it stop working. |
 
 ## Guide
 

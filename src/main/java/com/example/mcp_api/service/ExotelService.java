@@ -20,10 +20,10 @@ import org.slf4j.LoggerFactory;
 import com.example.mcp_api.repository.SmsCallbackRepository;
 import com.example.mcp_api.entity.SmsCallback;
 import com.example.mcp_api.dto.AuthData;
+import com.example.mcp_api.util.LogRedact;
 
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CompletableFuture;
@@ -38,9 +38,17 @@ public class ExotelService {
     
     @Autowired
     private SmsCallbackRepository smsCallbackRepository;
+
+    // VO-6436: keyed owner id for sms_callbacks; replaced by the Spring bean, the default only serves objects built with new
+    @Autowired
+    private CallbackOwnerHash callbackOwnerHash = CallbackOwnerHash.withRandomKey();
     
     private final HttpClient httpClient;
     private final ObjectMapper objectMapper = new ObjectMapper();
+
+    /** Most recipients one bulk SMS tool call may address; larger sends are split by the agent into several calls. */
+    @org.springframework.beans.factory.annotation.Value("${exotel.sms.bulk.max-recipients:100}")
+    int maxBulkSmsRecipients = 100;
     
     // In-memory cache for metadata (simple optimization without Redis)
     private final Map<String, CacheEntry> metadataCache = new ConcurrentHashMap<>();
@@ -103,7 +111,7 @@ public class ExotelService {
     @Tool(name = "exotel_sms_send_single", 
           description = "Send an SMS message to a single user using DLT-compliant parameters. Requires phone number, DLT template ID, DLT entity ID, and message content. Authentication is handled automatically from the session.")
     public String sendSmsToUser(String toNumber, String message, String dltTemplateId, String dltEntityId) {
-        logger.info("Sending SMS to: {}", toNumber);
+        logger.info("Sending SMS to: {}", LogRedact.number(toNumber));
         try {
             String authHeader = getCurrentAuthHeader();
             AuthData authData = parseAuthHeader(authHeader);
@@ -118,12 +126,12 @@ public class ExotelService {
             
             String smsUrl = authData.apiDomain() + "/v1/Accounts/" + authData.accountSid() + "/Sms/send.json";
             String response = makeHttpRequest(smsUrl, data, authData);
-            logger.info("SMS response: {}", response);
+            logger.info("SMS response: {}", responseSummary(response));
             
             // Save initial SMS callback from response (async for better performance)
             CompletableFuture.runAsync(() -> {
                 try {
-            saveInitialSmsCallback(response, authData.tokenMd5());
+            saveInitialSmsCallback(response, authData.tokenHash());
                 } catch (Exception e) {
                     logger.warn("Async SMS callback save failed: {}", e.getMessage());
                 }
@@ -144,7 +152,7 @@ public class ExotelService {
     @Tool(name = "exotel_voice_call_initiate", 
           description = "Initiates a voice call to the specified user number using a fixed source number. Requires phone number. Authentication is handled automatically from the session.")
     public String sendVoiceCallToUser(String toNumber) {
-        logger.info("Sending voice call to: {}", toNumber);
+        logger.info("Sending voice call to: {}", LogRedact.number(toNumber));
         try {
             String authHeader = getCurrentAuthHeader();
             AuthData authData = parseAuthHeader(authHeader);
@@ -156,7 +164,7 @@ public class ExotelService {
             
             String voiceUrl = authData.apiDomain() + "/v1/Accounts/" + authData.accountSid() + "/Calls/connect.json";
             String response = makeHttpRequest(voiceUrl, data, authData);
-            logger.info("Voice call response: {}", response);
+            logger.info("Voice call response: {}", responseSummary(response));
             
             return response;
         } catch (Exception e) {
@@ -173,7 +181,7 @@ public class ExotelService {
     @Tool(name = "exotel_voice_connect_two_numbers", 
           description = "Initiates an outgoing voice call from a specified number to a target number. Requires from number and to number. Authentication is handled automatically from the session.")
     public String outgoingCallToConnectNumber(String fromNumber, String toNumber) {
-        logger.info("Sending voice call from: {} to: {}", fromNumber, toNumber);
+        logger.info("Sending voice call from: {} to: {}", LogRedact.number(fromNumber), LogRedact.number(toNumber));
         try {
             String authHeader = getCurrentAuthHeader();
             AuthData authData = parseAuthHeader(authHeader);
@@ -184,7 +192,7 @@ public class ExotelService {
             data.put("Record", "true");
             String voiceUrl = authData.apiDomain() + "/v1/Accounts/" + authData.accountSid() + "/Calls/connect.json";
             String response = makeHttpRequest(voiceUrl, data, authData);
-            logger.info("Voice call response: {}", response);
+            logger.info("Voice call response: {}", responseSummary(response));
             
             return response;
         } catch (Exception e) {
@@ -199,9 +207,13 @@ public class ExotelService {
     }
     
     @Tool(name = "exotel_sms_send_bulk_same_message", 
-          description = "Send same SMS to multiple phone numbers at once. Requires phone numbers list and message. Authentication is handled automatically from the session.")
+          description = "Send same SMS to multiple phone numbers at once. Requires phone numbers list and message. "
+              + "At most 100 recipients per call by default (the server's exotel.sms.bulk.max-recipients); split larger "
+              + "lists into several calls. BILLED: confirm the list and text with the user first. Authentication is handled automatically from the session.")
     public String sendMessageToBulkNumbers(List<String> toNumbers, String message) {
-        logger.info("Sending bulk SMS to: {}", toNumbers);
+        String capError = bulkCapError(toNumbers == null ? 0 : toNumbers.size(), "toNumbers");
+        if (capError != null) return capError;
+        logger.info("Sending bulk SMS to {} numbers", toNumbers == null ? 0 : toNumbers.size());
         try {
             String authHeader = getCurrentAuthHeader();
             AuthData authData = parseAuthHeader(authHeader);
@@ -214,10 +226,10 @@ public class ExotelService {
             data.put("Body", message);
             String smsUrl = authData.apiDomain() + "/v1/Accounts/" + authData.accountSid() + "/Sms/send.json";
             String response = makeHttpRequest(smsUrl, data, authData);
-            logger.info("Bulk SMS response: {}", response);
+            logger.info("Bulk SMS response: {}", responseSummary(response));
             
             // Save initial bulk SMS callbacks from response
-            saveInitialBulkSmsCallback(response, authData.tokenMd5());
+            saveInitialBulkSmsCallback(response, authData.tokenHash());
             
             return response;
         } catch (Exception e) {
@@ -237,8 +249,12 @@ public class ExotelService {
     }
     
     @Tool(name = "exotel_sms_send_bulk_personalized", 
-          description = "Send dynamic SMS to multiple numbers in one request. Each message can have different content. Requires list of messages with Body and To fields. Authentication is handled automatically from the session.")
+          description = "Send dynamic SMS to multiple numbers in one request. Each message can have different content. Requires list of messages with Body and To fields. "
+              + "At most 100 messages per call by default (the server's exotel.sms.bulk.max-recipients); split larger "
+              + "lists into several calls. BILLED: confirm the list and text with the user first. Authentication is handled automatically from the session.")
     public String sendDynamicBulkSms(List<com.example.mcp_api.dto.Message> messages) {
+        String capError = bulkCapError(messages == null ? 0 : messages.size(), "messages");
+        if (capError != null) return capError;
         logger.info("Sending dynamic bulk SMS with {} messages", messages.size());
         try {
             String authHeader = getCurrentAuthHeader();
@@ -257,10 +273,10 @@ public class ExotelService {
             logger.info("Created dynamic bulk SMS data with {} messages", messages.size());
             String smsUrl = authData.apiDomain() + "/v1/Accounts/" + authData.accountSid() + "/Sms/bulksend.json";
             String response = makeHttpRequest(smsUrl, data, authData);
-            logger.info("Dynamic bulk SMS response: {}", response);
+            logger.info("Dynamic bulk SMS response: {}", responseSummary(response));
             
             // Save initial dynamic bulk SMS callbacks from response
-            saveInitialBulkSmsCallback(response, authData.tokenMd5());
+            saveInitialBulkSmsCallback(response, authData.tokenHash());
             
             return response;
         } catch (Exception e) {
@@ -269,6 +285,17 @@ public class ExotelService {
         }
     }
     
+    /** Null when a bulk SMS of this size may be sent; otherwise the error returned to the agent (nothing is sent). */
+    String bulkCapError(int count, String param) {
+        if (count < 1) return "{\"message\":\"" + param + " must hold at least one recipient. Nothing was sent.\"}";
+        if (count > maxBulkSmsRecipients) {
+            return "{\"message\":\"Too many recipients: " + count + " in " + param + ", the limit is " + maxBulkSmsRecipients
+                + " per call. Nothing was sent. Split the list into batches of at most " + maxBulkSmsRecipients
+                + " and send each batch with its own call (and its own idempotency_key).\"}";
+        }
+        return null;
+    }
+
     @Tool(name = "exotel_voice_connect_to_call_flow", 
           description = "Call a number and connect it to an App Bazaar call flow (app ID from App Bazaar > My Apps). Use this to put a voice bot on a call through a flow: the flow holds a Voicebot applet with the bot's wss URL, plus any other applets (greeting, Gather, Passthru, Connect). For a direct bot connection without a flow use exotel_connect_voice_ai. BILLED and rings a real phone: confirm with the user first. Requires appId and fromNumber (the number to call). Authentication is handled automatically from the session.")
     public String connectNumberToCallFlow(String appId, String fromNumber) {
@@ -284,7 +311,7 @@ public class ExotelService {
             data.put("Record", "true");
             String voiceUrl = authData.apiDomain() + "/v1/Accounts/" + authData.accountSid() + "/Calls/connect.json";
             String response = makeHttpRequest(voiceUrl, data, authData);
-            logger.info("Call flow response: {}", response);
+            logger.info("Call flow response: {}", responseSummary(response));
             
             return response;
         } catch (Exception e) {
@@ -393,7 +420,7 @@ public class ExotelService {
             AuthData authData = parseAuthHeader(getCurrentAuthHeader());
             String formattedNumber = formatSearchNumber(phoneNumber);
             // Exotel's SMS API cannot search by number, so the SmsSids come from this caller's own sends (MSG-2804)
-            List<SmsCallback> sent = smsCallbackRepository.findTop20ByUserIdAndToNumberOrderByIdDesc(authData.tokenMd5(), formattedNumber);
+            List<SmsCallback> sent = smsCallbackRepository.findTop20ByUserIdAndToNumberOrderByIdDesc(authData.tokenHash(), formattedNumber);
             String messagesUrl = authData.apiDomain() + "/v1/Accounts/" + authData.accountSid() + "/SMS/Messages/";
             List<Map<String, Object>> messages = new ArrayList<>();
             int notFound = 0;
@@ -533,7 +560,7 @@ public class ExotelService {
     @Tool(name = "exotel_number_get_metadata", 
           description = "Retrieve metadata details for a given phone number with caching for better performance. Requires phone number. Authentication is handled automatically from the session.")
     public String getNumberMetadata(String number) {
-        logger.info("Fetching number metadata for: {}", number);
+        logger.info("Fetching number metadata for: {}", LogRedact.number(number));
         try {
             String authHeader = getCurrentAuthHeader();
             AuthData authData = parseAuthHeader(authHeader);
@@ -547,7 +574,7 @@ public class ExotelService {
                 15); // 15 minutes TTL
                 
         } catch (Exception e) {
-            logger.error("Error fetching number metadata for {}: {}", number, e.getMessage());
+            logger.error("Error fetching number metadata for {}: {}", LogRedact.number(number), e.getMessage());
             return "Not able to fetch number metadata due to " + e.getMessage();
         }
     }
@@ -579,8 +606,7 @@ public class ExotelService {
                 logger.warn("AUTH WARNING: Using default token as auth header parsing returned null/default");
             }
             
-            String tokenMd5 = generateMd5(token);
-            logger.debug("Generated token MD5: {}", tokenMd5);
+            String tokenHash = callbackOwnerHash.hash(token);
             
             String authType = authMap.getOrDefault("auth_type", "Basic");
             
@@ -594,7 +620,7 @@ public class ExotelService {
 
             AuthData authData = new AuthData(
                 token,
-                tokenMd5,
+                tokenHash,
                 authMap.getOrDefault("from_number", "default_from"),
                 authMap.getOrDefault("caller_id", "default_caller"),
                 apiDomain,
@@ -604,7 +630,7 @@ public class ExotelService {
             );
             
             logger.debug("Created AuthData: fromNumber={}, callerId={}, apiDomain={}, accountSid={}", 
-                        authData.fromNumber(), authData.callerId(), authData.apiDomain(), authData.accountSid());
+                        LogRedact.number(authData.fromNumber()), LogRedact.number(authData.callerId()), authData.apiDomain(), authData.accountSid());
             
             return authData;
         } catch (ExotelHostGuard.InvalidCredentialException e) {
@@ -622,27 +648,13 @@ public class ExotelService {
         String defaultToken = "default_token_" + System.currentTimeMillis();
         return new AuthData(
             defaultToken,
-            generateMd5(defaultToken),
+            callbackOwnerHash.hash(defaultToken),
             "default_from",
             "default_caller",
             "https://api.exotel.com",
             "default_account",
             "https://my.exotel.com"
         );
-    }
-    
-    // Helper method to generate MD5 hash
-    private String generateMd5(String input) throws Exception {
-        if (input == null) {
-            input = "default_input";
-        }
-        MessageDigest md = MessageDigest.getInstance("MD5");
-        byte[] digest = md.digest(input.getBytes(StandardCharsets.UTF_8));
-        StringBuilder sb = new StringBuilder();
-        for (byte b : digest) {
-            sb.append(String.format("%02x", b));
-        }
-        return sb.toString();
     }
     
     // Enhanced HTTP POST with retry mechanism and circuit breaker
@@ -735,6 +747,32 @@ public class ExotelService {
                || message.startsWith("server error");
     }
 
+    private static final ObjectMapper LOG_JSON = new ObjectMapper();
+
+    /**
+     * VO-6436: an Exotel send/call response for an INFO line: each message or call's Sid and Status and the body
+     * size, never the numbers or the message Body. Not JSON (or no Sid): the size only.
+     */
+    static String responseSummary(String body) {
+        if (body == null) return "no body";
+        List<String> items = new ArrayList<>();
+        int total = 0;
+        try {
+            JsonNode root = LOG_JSON.readTree(body);
+            for (JsonNode item : root.isArray() ? root : List.of(root)) {
+                JsonNode n = item.has("SMSMessage") ? item.get("SMSMessage") : item.get("Call");
+                if (n == null || !n.isObject()) continue;
+                total++;
+                if (items.size() < 10) items.add(n.path("Sid").asText("-") + "/" + n.path("Status").asText("-"));
+            }
+        } catch (Exception ignored) {
+            // not JSON: size only
+        }
+        if (items.isEmpty()) return LogRedact.size(body);
+        return "sid/status=" + items + (total > items.size() ? " +" + (total - items.size()) + " more" : "")
+                + " (" + LogRedact.size(body) + ")";
+    }
+
     /** Exotel's error body for a 4xx, short and with long digit runs (phone numbers) masked, for the tool result. */
     static String errorDetail(String body) {
         if (body == null || body.isBlank()) return "";
@@ -753,7 +791,7 @@ public class ExotelService {
     private String performHttpRequest(String url, Map<String, ?> data, AuthData authData, String method) throws Exception {
         if (logger.isDebugEnabled()) {
             logger.debug("=== HTTP {} REQUEST DEBUG ===", method);
-        logger.debug("Request URL: {}", url);
+        logger.debug("Request URL: {}", LogRedact.url(url));
             logger.debug("Request Token (masked): {}", maskTokenForLogging(authData.token()));
             logger.debug("Auth Type: {}", authData.authType());
         }
@@ -774,7 +812,7 @@ public class ExotelService {
         if ("POST".equals(method) && data != null) {
         String formData = buildFormData(data);
             if (logger.isDebugEnabled()) {
-        logger.debug("Request Body: {}", formData);
+        logger.debug("Request Body: {} fields, {}", data.size(), LogRedact.size(formData));
             }
         
             request = ClassicRequestBuilder.post(url)
@@ -829,7 +867,7 @@ public class ExotelService {
             if (entity != null) {
                 String responseBody = new String(entity.getContent().readAllBytes(), StandardCharsets.UTF_8);
                 if (logger.isDebugEnabled()) {
-                    logger.debug("Response Body: {} ({}ms)", responseBody, duration);
+                    logger.debug("Response Body: {} ({}ms)", LogRedact.size(responseBody), duration);
                 }
                 return responseBody;
             }
@@ -846,12 +884,12 @@ public class ExotelService {
         try {
             CacheEntry cached = metadataCache.get(cacheKey);
             if (cached != null && !cached.isExpired()) {
-                logger.debug("Cache HIT for metadata key: {}", cacheKey);
+                logger.debug("Cache HIT for metadata key: {}", LogRedact.digits(cacheKey));
                 return cached.getValue();
             }
             
             // Cache miss or expired - fetch fresh data
-            logger.debug("Cache MISS for metadata key: {}", cacheKey);
+            logger.debug("Cache MISS for metadata key: {}", LogRedact.digits(cacheKey));
             String freshData = supplier.execute();
             
             // Store in cache with TTL
@@ -864,7 +902,7 @@ public class ExotelService {
             
             return freshData;
         } catch (Exception e) {
-            logger.warn("Error in cached metadata fetch for key {}: {}", cacheKey, e.getMessage());
+            logger.warn("Error in cached metadata fetch for key {}: {}", LogRedact.digits(cacheKey), e.getMessage());
             throw new RuntimeException("Failed to fetch metadata", e);
         }
     }
@@ -895,52 +933,52 @@ public class ExotelService {
         }
         
         String original = phoneNumber;
-        logger.debug("Formatting phone number: original='{}'", original);
+        logger.debug("Formatting phone number: original='{}'", LogRedact.number(original));
         
         // Remove all non-digits
         String cleanNumber = phoneNumber.replaceAll("\\D", "");
-        logger.debug("After removing non-digits: '{}'", cleanNumber);
+        logger.debug("After removing non-digits: '{}'", LogRedact.number(cleanNumber));
         
         // Handle different lengths
         String formatted;
         if (cleanNumber.length() == 10) {
             // Standard 10-digit number, add leading 0
             formatted = "0" + cleanNumber;
-            logger.debug("10-digit number, added leading 0: '{}'", formatted);
+            logger.debug("10-digit number, added leading 0: '{}'", LogRedact.number(formatted));
         } else if (cleanNumber.length() == 11 && cleanNumber.startsWith("0")) {
             // Already has leading 0, use as-is
             formatted = cleanNumber;
-            logger.debug("11-digit number with leading 0, using as-is: '{}'", formatted);
+            logger.debug("11-digit number with leading 0, using as-is: '{}'", LogRedact.number(formatted));
         } else if (cleanNumber.length() == 11 && !cleanNumber.startsWith("0")) {
             // 11 digits without leading 0, likely missing 0
             formatted = "0" + cleanNumber.substring(cleanNumber.length() - 10);
-            logger.debug("11-digit number without leading 0, extracted last 10 and added 0: '{}'", formatted);
+            logger.debug("11-digit number without leading 0, extracted last 10 and added 0: '{}'", LogRedact.number(formatted));
         } else if (cleanNumber.length() == 12 && cleanNumber.startsWith("91")) {
             // Country code 91 prefix, extract 10 digits and add 0
             String last10 = cleanNumber.substring(2);
             formatted = "0" + last10;
-            logger.debug("12-digit with country code 91, extracted last 10 and added 0: '{}'", formatted);
+            logger.debug("12-digit with country code 91, extracted last 10 and added 0: '{}'", LogRedact.number(formatted));
         } else if (cleanNumber.length() == 13 && cleanNumber.startsWith("91")) {
             // Country code 91 + 11 digits, extract last 10 and add 0
             String last10 = cleanNumber.substring(cleanNumber.length() - 10);
             formatted = "0" + last10;
-            logger.debug("13-digit with country code, extracted last 10 and added 0: '{}'", formatted);
+            logger.debug("13-digit with country code, extracted last 10 and added 0: '{}'", LogRedact.number(formatted));
         } else if (cleanNumber.length() > 11) {
             // Too many digits, extract last 10 and add leading 0
             String last10 = cleanNumber.substring(cleanNumber.length() - 10);
             formatted = "0" + last10;
-            logger.debug("Number too long ({}), extracted last 10 and added 0: '{}'", cleanNumber.length(), formatted);
+            logger.debug("Number too long ({}), extracted last 10 and added 0: '{}'", cleanNumber.length(), LogRedact.number(formatted));
         } else {
             // Shorter than expected, pad with 0s if needed
             formatted = "0" + cleanNumber;
-            logger.warn("Unusual phone number length ({}), adding leading 0: '{}'", cleanNumber.length(), formatted);
+            logger.warn("Unusual phone number length ({}), adding leading 0: '{}'", cleanNumber.length(), LogRedact.number(formatted));
         }
         
         // Validation
         if (formatted.length() != 11 || !formatted.startsWith("0")) {
-            logger.error("Phone number formatting failed: original='{}' -> formatted='{}' (expected 11 digits starting with 0)", original, formatted);
+            logger.error("Phone number formatting failed: original='{}' -> formatted='{}' (expected 11 digits starting with 0)", LogRedact.number(original), LogRedact.number(formatted));
         } else {
-            logger.debug("Phone number formatting success: '{}' -> '{}'", original, formatted);
+            logger.debug("Phone number formatting success: '{}' -> '{}'", LogRedact.number(original), LogRedact.number(formatted));
         }
         
         return formatted;
@@ -1101,11 +1139,14 @@ public class ExotelService {
     }
     
     // Helper method to mask auth header for logging
+    // VO-6436: the scheme word and the length only; no characters of the credential itself.
     private String maskAuthHeader(String authHeader) {
-        if (authHeader == null || authHeader.length() < 10) {
-            return "***";
+        if (authHeader == null) {
+            return "[NULL]";
         }
-        return authHeader.substring(0, 8) + "..." + authHeader.substring(authHeader.length() - 4);
+        String h = authHeader.trim();
+        String scheme = h.startsWith("Bearer ") ? "Bearer " : h.startsWith("Basic ") ? "Basic " : "";
+        return scheme + "[" + (h.length() - scheme.length()) + " chars]";
     }
     
     // Helper method to mask token for logging (more detailed for debugging)
@@ -1116,10 +1157,7 @@ public class ExotelService {
         if (token.trim().isEmpty()) {
             return "[EMPTY]";
         }
-        if (token.length() < 8) {
-            return "***";
-        }
-        return token.substring(0, 6) + "***" + token.substring(token.length() - 4);
+        return "[" + token.length() + " chars]"; // VO-6436: no characters of the token itself
     }
     
     // Method to save initial SMS callback from SMS response
@@ -1131,7 +1169,7 @@ public class ExotelService {
             if (smsNode != null) {
                 String toNumber = smsNode.has("To") ? smsNode.get("To").asText() : "";
                 String formattedToNumber = formatPhoneNumberForQuery(toNumber);
-                logger.debug("Initial SMS callback: original to_number='{}' -> formatted='{}'", toNumber, formattedToNumber);
+                logger.debug("Initial SMS callback: original to_number='{}' -> formatted='{}'", LogRedact.number(toNumber), LogRedact.number(formattedToNumber));
                 
                 SmsCallback callback = new SmsCallback();
                 callback.setUserId(userId);
@@ -1144,7 +1182,7 @@ public class ExotelService {
                 callback.setDateSent(smsNode.has("DateCreated") ? smsNode.get("DateCreated").asText() : "");
                 
                 smsCallbackRepository.save(callback);
-                logger.info("Saved initial SMS callback with SmsSid: {} and to_number: {}", callback.getSmsSid(), formattedToNumber);
+                logger.info("Saved initial SMS callback with SmsSid: {} and to_number: {}", callback.getSmsSid(), LogRedact.number(formattedToNumber));
             }
         } catch (Exception e) {
             logger.error("Error saving initial SMS callback", e);
@@ -1166,7 +1204,7 @@ public class ExotelService {
                     if (smsNode != null) {
                         String toNumber = smsNode.has("To") ? smsNode.get("To").asText() : "";
                         String formattedToNumber = formatPhoneNumberForQuery(toNumber);
-                        logger.debug("Bulk SMS callback: original to_number='{}' -> formatted='{}'", toNumber, formattedToNumber);
+                        logger.debug("Bulk SMS callback: original to_number='{}' -> formatted='{}'", LogRedact.number(toNumber), LogRedact.number(formattedToNumber));
                         
                         SmsCallback callback = new SmsCallback();
                         callback.setUserId(userId);
@@ -1180,7 +1218,7 @@ public class ExotelService {
                         
                         smsCallbackRepository.save(callback);
                         logger.info("Saved bulk SMS callback with SmsSid: {} for number: {}", 
-                                   callback.getSmsSid(), formattedToNumber);
+                                   callback.getSmsSid(), LogRedact.number(formattedToNumber));
                     }
                 }
             } else {

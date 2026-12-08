@@ -33,6 +33,15 @@ public class SmsCallback {
     
     @Column(name = "date_sent")
     private String dateSent;
+
+    // VO-6436: when the row was written; SmsCallbackRetention deletes rows past the retention period
+    @Column(name = "created_at")
+    private java.time.Instant createdAt;
+
+    @PrePersist
+    void onCreate() {
+        if (createdAt == null) createdAt = java.time.Instant.now();
+    }
     
     // Default constructor
     public SmsCallback() {}
@@ -77,6 +86,9 @@ public class SmsCallback {
     
     public String getDateSent() { return dateSent; }
     public void setDateSent(String dateSent) { this.dateSent = dateSent; }
+
+    public java.time.Instant getCreatedAt() { return createdAt; }
+    public void setCreatedAt(java.time.Instant createdAt) { this.createdAt = createdAt; }
     
     @Override
     public String toString() {

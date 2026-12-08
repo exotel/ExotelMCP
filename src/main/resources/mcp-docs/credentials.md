@@ -101,7 +101,7 @@ If the client can expand environment variables in headers, keep the envelope in 
 1. Credentials come only from the Authorization envelope. Never ask the user to paste a key into chat.
 2. Never put a key, token or password into a prompt, greeting, agent instruction, tool definition, Tools Extension YAML, webhook URL, table row or corpus document. Those are stored as plain configuration and are visible to anyone who can read the bot.
 3. Never print, log or repeat credential values. Voicebot tool results already show secret fields as redacted; do not try to recover them.
-4. The builder tools (`exotel_voicebot_bot_create`, `get_details`, `update_config`, versions, promote, traffic, `assistant_create`, catalogues, conversations and the route tools) use only the envelope and never a server default. A missing field gives `MISSING_CREDENTIALS`.
+4. Every tool uses only the envelope and never a server default. A missing field gives `MISSING_CREDENTIALS` from the builder tools (`exotel_voicebot_bot_create`, `get_details`, `update_config`, versions, promote, traffic, `assistant_create`, catalogues, conversations and the route tools) and a "Missing ... credentials" message from the others. `voicebot_account_id` alone is not a credential: it must come with `voicebot_api_key` and `voicebot_api_token`.
 5. One envelope is one account. To work on another account, the user changes the connection; do not mix accounts in one task.
 
 ## Checking the envelope

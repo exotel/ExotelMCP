@@ -256,6 +256,8 @@ public class VoiceBotBuilderTools {
             if (invalid != null) return invalid;
             Map<String, Object> wiring = mcpWiringProblem(cfg);
             if (wiring != null) return wiring;
+            Map<String, Object> unsafeUrls = unsafeUrlProblem(OutboundUrlGuard.configUrlProblems(cfg));
+            if (unsafeUrls != null) return unsafeUrls;
             Map<String, Object> agentTools = agentToolsProblem(cfg);
             if (agentTools != null) return agentTools;
             List<String> warnings = new ArrayList<>(tagWarnings(cfg));
@@ -357,6 +359,8 @@ public class VoiceBotBuilderTools {
             if (invalid != null) return invalid;
             Map<String, Object> wiring = mcpWiringProblem(data);
             if (wiring != null) return wiring;
+            Map<String, Object> unsafeUrls = unsafeUrlProblem(OutboundUrlGuard.configUrlProblems(data));
+            if (unsafeUrls != null) return unsafeUrls;
             Map<String, Object> agentTools = agentToolsProblem(data);
             if (agentTools != null) return agentTools;
 
@@ -527,6 +531,8 @@ public class VoiceBotBuilderTools {
             if (invalid != null) return invalid;
             Map<String, Object> wiring = mcpWiringProblem(assistant);
             if (wiring != null) return wiring;
+            Map<String, Object> unsafeUrls = unsafeUrlProblem(OutboundUrlGuard.configUrlProblems(assistant));
+            if (unsafeUrls != null) return unsafeUrls;
             Map<String, Object> agentTools = agentToolsProblem(assistant);
             if (agentTools != null) return agentTools;
             List<String> warnings = new ArrayList<>(tagWarnings(assistant));
@@ -1872,6 +1878,22 @@ public class VoiceBotBuilderTools {
         return y;
     }
 
+    /** VO-6436 C1: an UNSAFE_URL error listing every rejected URL, or null when there is none. */
+    static Map<String, Object> unsafeUrlProblem(List<String> problems) {
+        if (problems.isEmpty()) return null;
+        Map<String, Object> e = error("UNSAFE_URL", "These URLs are not accepted: " + problems + ".",
+                "Use a public https:// URL with a host name (webhooks may also use http://). Private, loopback, "
+              + "link-local and cloud metadata addresses, localhost, internal names and user:password@ are refused.",
+                null, null);
+        e.put("unsafe_urls", problems);
+        return e;
+    }
+
+    private static void requireSafeTeYaml(String yaml) {
+        Map<String, Object> e = unsafeUrlProblem(OutboundUrlGuard.camelYamlProblems(yaml));
+        if (e != null) throw new ToolError(e);
+    }
+
     private static List<String> yamlTagWarnings(String yaml) {
         Matcher m = TAG_PATTERN.matcher(yaml);
         if (!m.find()) return List.of();
@@ -1954,6 +1976,7 @@ public class VoiceBotBuilderTools {
             String method = requireTeMethod(httpMethod);
             String suffix = requireTePathSuffix(pathSuffix);
             String y = requireYaml(yaml);
+            requireSafeTeYaml(y);
             TeConn te = teConnection();
             ObjectNode body = MAPPER.createObjectNode().put("name", n).put("http_method", method)
                     .put("path_suffix", suffix).put("yaml", y)
@@ -1990,6 +2013,7 @@ public class VoiceBotBuilderTools {
         return run("exotel_voicebot_te_route_update", () -> {
             requireId(routeId, "routeId");
             String y = requireYaml(yaml);
+            requireSafeTeYaml(y);
             String method = trimToNull(httpMethod) == null ? null : requireTeMethod(httpMethod);
             String suffix = trimToNull(pathSuffix) == null ? null : requireTePathSuffix(pathSuffix);
             TeConn te = teConnection();

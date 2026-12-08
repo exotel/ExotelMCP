@@ -83,6 +83,7 @@ class SmsToolsTest {
         service = new StubbedExotelService();
         repo = mock(SmsCallbackRepository.class);
         ReflectionTestUtils.setField(service, "smsCallbackRepository", repo);
+        ReflectionTestUtils.setField(service, "callbackOwnerHash", OWNER_HASH);
     }
 
     @AfterEach
@@ -90,8 +91,17 @@ class SmsToolsTest {
         RequestContextHolder.resetRequestAttributes();
     }
 
+    private static final CallbackOwnerHash OWNER_HASH = new CallbackOwnerHash("sms-tools-test-key-0123456789abcdef0123");
+
     private static String md5(String s) throws Exception {
         return HexFormat.of().formatHex(MessageDigest.getInstance("MD5").digest(s.getBytes(StandardCharsets.UTF_8)));
+    }
+
+    /** VO-6436: the stored owner id is the keyed HMAC of the token, not the old unsalted MD5. */
+    private static String owner(String token) throws Exception {
+        String id = OWNER_HASH.hash(token);
+        assertNotEquals(md5(token), id);
+        return id;
     }
 
     private static SmsCallback row(String sid) {
@@ -182,7 +192,7 @@ class SmsToolsTest {
         service.sendSmsToUser("+919999999999", "hello", "T1", "E1");
         ArgumentCaptor<SmsCallback> saved = ArgumentCaptor.forClass(SmsCallback.class);
         verify(repo, timeout(2000)).save(saved.capture());
-        assertEquals(md5(TOKEN), saved.getValue().getUserId());
+        assertEquals(owner(TOKEN), saved.getValue().getUserId());
         assertEquals("SM1", saved.getValue().getSmsSid());
         assertEquals("09999999999", saved.getValue().getToNumber());
     }
@@ -194,7 +204,7 @@ class SmsToolsTest {
         ArgumentCaptor<SmsCallback> saved = ArgumentCaptor.forClass(SmsCallback.class);
         verify(repo, times(2)).save(saved.capture());
         assertEquals(List.of("SM2", "SM3"), saved.getAllValues().stream().map(SmsCallback::getSmsSid).toList());
-        for (SmsCallback c : saved.getAllValues()) assertEquals(md5(TOKEN), c.getUserId());
+        for (SmsCallback c : saved.getAllValues()) assertEquals(owner(TOKEN), c.getUserId());
     }
 
     @Test
@@ -202,6 +212,46 @@ class SmsToolsTest {
         for (Method m : ExotelService.class.getDeclaredMethods()) {
             assertNotEquals("saveSmsCallback", m.getName());
         }
+    }
+
+    // VO-6436: send logs carry the Sid and status, not the destination number or the message text
+    @Test
+    void sendLogsNeitherTheNumberNorTheMessage() {
+        ch.qos.logback.classic.Logger log = (ch.qos.logback.classic.Logger) org.slf4j.LoggerFactory.getLogger(ExotelService.class);
+        ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent> app = new ch.qos.logback.core.read.ListAppender<>();
+        app.start();
+        ch.qos.logback.classic.Level old = log.getLevel();
+        log.addAppender(app);
+        log.setLevel(ch.qos.logback.classic.Level.DEBUG);
+        try {
+            service.sendSmsToUser("+919999999999", "your OTP is 4242", "T1", "E1");
+            service.postAnswer = "[" + sms("SM2", "queued") + "]";
+            service.sendMessageToBulkNumbers(List.of("+919999999999"), "your OTP is 4242");
+        } finally {
+            log.detachAppender(app);
+            log.setLevel(old);
+        }
+        String all = String.join("\n", app.list.stream().map(ch.qos.logback.classic.spi.ILoggingEvent::getFormattedMessage).toList());
+        assertFalse(all.contains("9999999999"), all);
+        assertFalse(all.contains("OTP"), all);
+        assertTrue(all.contains("SM1/queued"), all);
+        assertTrue(all.contains("SM2/queued"), all);
+        assertTrue(all.contains("****9999"), all);
+    }
+
+    @Test
+    void responseSummaryKeepsSidAndStatusOnly() {
+        assertEquals("sid/status=[SM1/queued] (" + sms("SM1", "queued").length() + " chars)",
+                ExotelService.responseSummary(sms("SM1", "queued")));
+        String call = "{\"Call\":{\"Sid\":\"CA1\",\"From\":\"09999999999\",\"Status\":\"in-progress\"}}";
+        assertTrue(ExotelService.responseSummary(call).startsWith("sid/status=[CA1/in-progress]"));
+        StringBuilder many = new StringBuilder("[");
+        for (int i = 0; i < 12; i++) many.append(i == 0 ? "" : ",").append(sms("SM" + i, "queued"));
+        String m = ExotelService.responseSummary(many.append("]").toString());
+        assertTrue(m.contains("+2 more"), m);
+        assertEquals("11 chars", ExotelService.responseSummary("plain 09999"));
+        assertEquals("no body", ExotelService.responseSummary(null));
+        assertFalse(ExotelService.responseSummary(call).contains("9999999999"));
     }
 
     // T-5 (AC-5)
@@ -212,7 +262,7 @@ class SmsToolsTest {
         service.answers.put(SMS + "SM1.json", sms("SM1", "delivered"));
         service.answers.put(SMS + "SM2.json", sms("SM2", "failed"));
         Map<String, Object> out = service.getSmsCallbacks("9999999999");
-        verify(repo).findTop20ByUserIdAndToNumberOrderByIdDesc(md5(TOKEN), "09999999999");
+        verify(repo).findTop20ByUserIdAndToNumberOrderByIdDesc(owner(TOKEN), "09999999999");
         assertEquals(List.of(SMS + "SM1.json", SMS + "SM2.json"), service.gets);
         List<Map<String, Object>> data = (List<Map<String, Object>>) out.get("status_data");
         assertEquals(List.of("delivered", "failed"), data.stream().map(m -> m.get("Status")).toList());

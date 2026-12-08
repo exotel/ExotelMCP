@@ -1,5 +1,6 @@
 package com.example.mcp_api.service;
 
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.ai.tool.annotation.Tool;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
@@ -16,19 +17,26 @@ import java.util.*;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Collectors;
 
+/** Demo audio player: a bean only when exotel.audio.player.enabled=true (default off, VO-6436). */
+@ConditionalOnProperty(name = "exotel.audio.player.enabled", havingValue = "true")
 @Service
 public class AudioPlayerService {
     
     private static final Logger logger = LoggerFactory.getLogger(AudioPlayerService.class);
     
-    @Value("${audio.player.directory:#{systemProperties['user.home']}/Music}")
+    @Value("${audio.player.directory:${java.io.tmpdir}/exotel-mcp-audio}")
     private String audioDirectoryPath;
     
-    private final AtomicBoolean isPlaying = new AtomicBoolean(false);
-    private final AtomicBoolean isPaused = new AtomicBoolean(false);
-    private volatile Clip currentClip;
-    private volatile String currentlyPlaying;
-    private volatile int volume = 5; // 0-10 scale
+    /** Playback state of one caller; callers never see or control each other's playback (VO-6436). */
+    static final class PlayerState {
+        final AtomicBoolean isPlaying = new AtomicBoolean(false);
+        final AtomicBoolean isPaused = new AtomicBoolean(false);
+        volatile Clip currentClip;
+        volatile String currentlyPlaying;
+        volatile int volume = 5; // 0-10 scale
+    }
+
+    private final Map<String, PlayerState> states = new java.util.concurrent.ConcurrentHashMap<>();
     
     // Temporary files cleanup tracking
     private final Set<Path> temporaryFiles = Collections.synchronizedSet(new HashSet<>());
@@ -97,10 +105,11 @@ public class AudioPlayerService {
             return systemCheck;
         }
         
+        PlayerState state = state();
         try {
             // Stop any current playback
-            if (isPlaying.get()) {
-                stopCurrentPlayback();
+            if (state.isPlaying.get()) {
+                stopCurrentPlayback(state);
             }
             
             Path audioDir = Paths.get(audioDirectoryPath);
@@ -117,12 +126,12 @@ public class AudioPlayerService {
             }
 
             // Load and play the audio
-            playAudioFile(audioFile, displayName);
+            playAudioFile(state, audioFile, displayName);
             
             Map<String, Object> result = new HashMap<>();
             result.put("status", "playing");
             result.put("file", displayName);
-            result.put("volume", volume);
+            result.put("volume", state.volume);
             result.put("source", "local");
             result.put("server_info", "Audio playing on server machine: " + getServerInfo());
             
@@ -143,7 +152,7 @@ public class AudioPlayerService {
         logger.info("Stopping audio playback");
         
         try {
-            stopCurrentPlayback();
+            stopCurrentPlayback(state());
             cleanupTemporaryFiles();
             
             Map<String, Object> result = new HashMap<>();
@@ -165,34 +174,36 @@ public class AudioPlayerService {
           description = "Pause or resume current audio playback.")
     public Map<String, Object> pauseAudio() {
         logger.info("Toggling pause state");
+        PlayerState state = state();
+        Clip currentClip = state.currentClip;
         
         try {
-            if (currentClip == null || !isPlaying.get()) {
+            if (currentClip == null || !state.isPlaying.get()) {
                 Map<String, Object> result = new HashMap<>();
                 result.put("status", "no_audio");
                 result.put("message", "No audio currently playing");
                 return result;
             }
             
-            if (isPaused.get()) {
+            if (state.isPaused.get()) {
                 // Resume
                 currentClip.start();
-                isPaused.set(false);
+                state.isPaused.set(false);
                 logger.info("Resumed audio playback");
                 
                 Map<String, Object> result = new HashMap<>();
                 result.put("status", "resumed");
-                result.put("file", currentlyPlaying);
+                result.put("file", state.currentlyPlaying);
                 return result;
             } else {
                 // Pause
+                state.isPaused.set(true);
                 currentClip.stop();
-                isPaused.set(true);
                 logger.info("Paused audio playback");
                 
                 Map<String, Object> result = new HashMap<>();
                 result.put("status", "paused");
-                result.put("file", currentlyPlaying);
+                result.put("file", state.currentlyPlaying);
                 return result;
             }
             
@@ -217,17 +228,19 @@ public class AudioPlayerService {
             return error;
         }
         
-        this.volume = newVolume;
+        PlayerState state = state();
+        state.volume = newVolume;
         
         // Apply volume to current clip if playing
-        if (currentClip != null && isPlaying.get()) {
+        Clip currentClip = state.currentClip;
+        if (currentClip != null && state.isPlaying.get()) {
             applyVolumeToClip(currentClip, newVolume);
         }
         
         Map<String, Object> result = new HashMap<>();
         result.put("status", "success");
-        result.put("volume", volume);
-        result.put("message", "Volume set to " + volume + "/10");
+        result.put("volume", newVolume);
+        result.put("message", "Volume set to " + newVolume + "/10");
         
         return result;
     }
@@ -236,16 +249,17 @@ public class AudioPlayerService {
           description = "Get current audio player status including playback state, current file, and volume.")
     public Map<String, Object> getAudioStatus() {
         Map<String, Object> status = new HashMap<>();
+        PlayerState state = state();
         
-        if (isPlaying.get()) {
-            status.put("status", isPaused.get() ? "paused" : "playing");
-            status.put("file", currentlyPlaying);
+        if (state.isPlaying.get()) {
+            status.put("status", state.isPaused.get() ? "paused" : "playing");
+            status.put("file", state.currentlyPlaying);
         } else {
             status.put("status", "stopped");
             status.put("file", null);
         }
         
-        status.put("volume", volume);
+        status.put("volume", state.volume);
         status.put("temporary_files", temporaryFiles.size());
         status.put("server_info", getServerInfo());
         status.put("audio_system", checkAudioSystemAvailability());
@@ -261,6 +275,31 @@ public class AudioPlayerService {
     
     // Helper methods
     
+    /**
+     * The caller's key: a SHA-256 of the verified Authorization header of the current request, so state is never
+     * shared between tenants. Outside a request (tests, shutdown) everything maps to one local key.
+     */
+    static String callerKey() {
+        try {
+            var attrs = org.springframework.web.context.request.RequestContextHolder.getRequestAttributes();
+            if (attrs instanceof org.springframework.web.context.request.ServletRequestAttributes servletAttrs) {
+                String auth = servletAttrs.getRequest().getHeader("Authorization");
+                if (auth != null && !auth.isBlank()) {
+                    byte[] digest = java.security.MessageDigest.getInstance("SHA-256")
+                            .digest(auth.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                    return java.util.HexFormat.of().formatHex(digest);
+                }
+            }
+        } catch (Exception e) {
+            logger.debug("No caller key from the request: {}", e.toString());
+        }
+        return "local";
+    }
+
+    PlayerState state() {
+        return states.computeIfAbsent(callerKey(), k -> new PlayerState());
+    }
+
     private static Map<String, Object> errorResult(String message) {
         Map<String, Object> error = new HashMap<>();
         error.put("status", "error");
@@ -273,7 +312,7 @@ public class AudioPlayerService {
         return v.contains("://") || v.startsWith("//") || v.matches("^[a-z][a-z0-9+.-]*:.*");
     }
 
-    private void playAudioFile(Path audioFile, String displayName) throws Exception {
+    private void playAudioFile(PlayerState state, Path audioFile, String displayName) throws Exception {
         logger.info("Loading audio file: {}", audioFile);
         
         try (AudioInputStream audioInputStream = AudioSystem.getAudioInputStream(audioFile.toFile())) {
@@ -293,19 +332,20 @@ public class AudioPlayerService {
             AudioInputStream pcmStream = AudioSystem.getAudioInputStream(pcmFormat, audioInputStream);
             
             // Create and configure clip
-            currentClip = AudioSystem.getClip();
+            Clip currentClip = AudioSystem.getClip();
             currentClip.open(pcmStream);
+            state.currentClip = currentClip;
             
             // Apply volume
-            applyVolumeToClip(currentClip, volume);
+            applyVolumeToClip(currentClip, state.volume);
             
             // Set up completion listener
             currentClip.addLineListener(event -> {
                 if (event.getType() == LineEvent.Type.STOP) {
-                    if (!isPaused.get()) {
+                    if (!state.isPaused.get()) {
                         // Natural completion, not paused
-                        isPlaying.set(false);
-                        currentlyPlaying = null;
+                        state.isPlaying.set(false);
+                        state.currentlyPlaying = null;
                         logger.info("Audio playback completed naturally");
                     }
                 }
@@ -313,11 +353,11 @@ public class AudioPlayerService {
             
             // Start playback
             currentClip.start();
-            isPlaying.set(true);
-            isPaused.set(false);
-            currentlyPlaying = displayName;
+            state.isPlaying.set(true);
+            state.isPaused.set(false);
+            state.currentlyPlaying = displayName;
             
-            logger.info("Started playing: {} at volume {}/10", displayName, volume);
+            logger.info("Started playing: {} at volume {}/10", displayName, state.volume);
         }
     }
     
@@ -345,17 +385,18 @@ public class AudioPlayerService {
         }
     }
     
-    private void stopCurrentPlayback() {
+    private void stopCurrentPlayback(PlayerState state) {
+        Clip currentClip = state.currentClip;
         if (currentClip != null) {
             if (currentClip.isRunning()) {
                 currentClip.stop();
             }
             currentClip.close();
-            currentClip = null;
+            state.currentClip = null;
         }
-        isPlaying.set(false);
-        isPaused.set(false);
-        currentlyPlaying = null;
+        state.isPlaying.set(false);
+        state.isPaused.set(false);
+        state.currentlyPlaying = null;
         logger.info("Stopped current playback");
     }
     
@@ -453,7 +494,8 @@ public class AudioPlayerService {
     @jakarta.annotation.PreDestroy
     public void cleanup() {
         logger.info("AudioPlayerService shutting down");
-        stopCurrentPlayback();
+        states.values().forEach(this::stopCurrentPlayback);
+        states.clear();
         cleanupTemporaryFiles();
     }
 }

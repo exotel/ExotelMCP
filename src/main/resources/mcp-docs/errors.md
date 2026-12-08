@@ -34,7 +34,7 @@ Older tools drop the error body; repeat the read with a builder tool such as `ex
 | `MARK_AS_STABLE_REFUSED` | `markAsStable`, `mark_as_stable` or `is_stable` set to true | Create the draft, check it, then promote. |
 | `INVALID_ALLOCATION` | Allocation keys not `vN`, or values not whole numbers 0-100 | Fix per `problems`. |
 | `TRAFFIC_SUM_NOT_100` | Percentages do not add to 100 | Adjust; see `sum`. |
-| `CONFIRM_REQUIRED` | Gated tool called without `confirm=true`. Nothing changed | Show `preview` to the user; after a yes, call again with `confirm=true`. |
+| `CONFIRM_REQUIRED` | Gated tool (promote, traffic, route update or delete, every bot, table, row and corpus delete) called without `confirm=true`. Nothing changed | Show `preview` to the user; after a yes, call again with `confirm=true`. |
 | `ASSISTANT_LEVEL_HOOKS` | `pre_agent_hooks` at assistant level | Move hooks to `agents[].pre_agent_hooks`. |
 | `INVALID_LLM_CONFIG` | `llm_config` is not an object | `{"id": "MODEL_ID"}` from `exotel_voicebot_catalog_llm_models`, or omit it. |
 | `INVALID_AGENTS` | `agents` missing, empty or over 10 | Send 1-10 agents. |
@@ -60,7 +60,7 @@ Older tools drop the error body; repeat the read with a builder tool such as `ex
 | `RESPONSE_TOO_LARGE` | | Answer over 5 MB | Smaller `limit` or fewer `fields`. |
 | `UNEXPECTED_RESPONSE`, `INTERNAL_ERROR`, `SERIALIZATION_ERROR` | | Fault reading the answer or inside the tool | Retry once, then report tool name and time. |
 
-`exotel_voicebot_te_route_test` returns the route's own answer in `route_output` with its `route_status`; on failure read `exotel_voicebot_te_runs_get(routeId, includeSteps=true)`. `exotel_voicebot_te_route_attach_as_tool` returns `ok: false` with the Tools Server text in `tools_server_result` when the tool create fails.
+`exotel_voicebot_te_route_test` returns the route's own answer in `route_output` with its `route_status` (free text wrapped in `untrusted_content` tags); on failure read `exotel_voicebot_te_runs_get(routeId, includeSteps=true)`. `exotel_voicebot_te_route_attach_as_tool` returns `ok: false` with the Tools Server text in `tools_server_result` when the tool create fails.
 
 ## Common Tools Server codes (in the error body)
 

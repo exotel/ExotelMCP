@@ -2,6 +2,7 @@ package com.example.mcp_api.service;
 
 import com.example.mcp_api.auth.AuthContext;
 import com.example.mcp_api.auth.AuthCredentials;
+import com.example.mcp_api.util.LogRedact;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
@@ -108,7 +109,7 @@ public class LegsService {
             String url = resolveStream(botId, streamUrl);
             int ring = clamp(ringTimeoutSec, 10, MAX_CALL_BOT_RING_SEC, 20);
             body.put("ring_timeout", ring);
-            logger.info("Legs bot call: account={}, to={}, from={}, bot={}", c.accountSid(), mask(to), mask(exophone), botId != null ? botId : "custom");
+            logger.info("Legs bot call: account={}, to={}, from={}, bot={}", c.accountSid(), LogRedact.number(to), LogRedact.number(exophone), botId != null ? botId : "custom");
             ObjectNode out = runBotCall(api(c), body, streamXml(url), MAX_CALL_BOT_MS, POLL_MS, STREAM_WINDOW_MS, REQUEST_MS, HISTORY_LAG_MS);
             logger.info("Legs bot call done: account={}, legSid={}, answered={}, botConnected={}, hungUp={}, error={}", c.accountSid(),
                 out.path("legSid").asText("-"), out.path("answered").asBoolean(), out.path("botConnected").asBoolean(),
@@ -143,7 +144,7 @@ public class LegsService {
             Resp r = api(c).call("POST", "/legs", om.writeValueAsString(body));
             if (!r.ok()) return failure("Dial", r);
             String leg = data(r).path("leg_sid").asText("");
-            logger.info("Legs dial: legSid={}, to={}, from={}", leg, mask(to), mask(exophone));
+            logger.info("Legs dial: legSid={}, to={}, from={}", leg, LogRedact.number(to), LogRedact.number(exophone));
             ObjectNode out = om.createObjectNode();
             out.put("legSid", leg);
             out.put("eventsUrl", body.path("leg_event_endpoint").asText());
@@ -643,12 +644,6 @@ public class LegsService {
     static int clamp(Integer v, int min, int max, int dflt) {
         if (v == null) return dflt;
         return Math.max(min, Math.min(max, v));
-    }
-
-    static String mask(String n) {
-        if (n == null) return "";
-        String d = n.replaceAll("\\D", "");
-        return d.length() <= 4 ? "****" : "****" + d.substring(d.length() - 4);
     }
 
 

@@ -7,6 +7,8 @@ services:
       - PORT=8080
       - SSL_VERIFY=true
       - CALLS_FORCE_HTTP=false
+    # The image runs as user 10001. Volumes created by an older (root) image need, once:
+    #   docker compose run --rm --no-deps --user 0 --entrypoint chown exotel-mcp -R 10001:10001 /app/data /app/logs
     volumes:
       - mcp-data:/app/data
       - mcp-logs:/app/logs

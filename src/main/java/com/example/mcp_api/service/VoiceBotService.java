@@ -1,5 +1,6 @@
 package com.example.mcp_api.service;
 
+import com.example.mcp_api.util.LogRedact;
 import com.example.mcp_api.auth.AuthContext;
 import com.example.mcp_api.auth.AuthCredentials;
 import org.slf4j.Logger;
@@ -31,7 +32,7 @@ import java.util.regex.Pattern;
  * VoiceBot MCP tools — bot management and outbound calling.
  *
  * Credentials come from AuthCredentials (parsed once per request by AuthFilter).
- * Fallback to @Value defaults for local development only.
+ * There are no server-default credentials: a caller without them gets a "Missing ... credentials" error.
  */
 @Service
 public class VoiceBotService {
@@ -79,15 +80,6 @@ public class VoiceBotService {
         }
     }
 
-    @Value("${exotel.voicebot.api.key:}")
-    private String defaultApiKey;
-
-    @Value("${exotel.voicebot.api.token:}")
-    private String defaultApiToken;
-
-    @Value("${exotel.voicebot.account.id:}")
-    private String defaultAccountId;
-
     @Value("${exotel.voicebot.base.url:https://voicebot.in.exotel.com/voicebot/api/v2}")
     private String voicebotBaseUrl;
 
@@ -97,66 +89,43 @@ public class VoiceBotService {
     @Value("${exotel.voicebot.calls.force.http:false}")
     private boolean callsForceHttp;
 
-    @Value("${exotel.calls.account.sid:}")
-    private String defaultCallsAccountId;
-
-    @Value("${exotel.calls.api.key:}")
-    private String defaultCallsApiKey;
-
-    @Value("${exotel.calls.api.token:}")
-    private String defaultCallsApiToken;
-
     @Value("${exotel.voicebot.default.caller.id:}")
     private String defaultCallerId;
 
-    @Value("${exotel.voicebot.session.cookie:}")
-    private String defaultVoicebotSessionCookie;
-
-    @Value("${exotel.voicebot.device.session.cookie:}")
-    private String defaultDeviceSessionCookie;
-
     // ======================== CREDENTIAL RESOLUTION ========================
+    // Only the caller's own Authorization envelope: no server-default key, token, account or session cookie (VO-6436 B1).
 
     private String getApiKey() {
         AuthCredentials creds = AuthContext.current();
-        String val = creds.getVoicebotApiKey();
-        return val != null ? val : defaultApiKey;
+        return creds.getVoicebotApiKey();
     }
 
     private String getApiToken() {
         AuthCredentials creds = AuthContext.current();
-        String val = creds.getVoicebotApiToken();
-        return val != null ? val : defaultApiToken;
+        return creds.getVoicebotApiToken();
     }
 
     private String getAccountId() {
         AuthCredentials creds = AuthContext.current();
-        String val = creds.getVoicebotAccountId();
-        return val != null ? val : defaultAccountId;
+        return creds.getVoicebotAccountId();
     }
 
     private String getCallsApiKey() {
         AuthCredentials creds = AuthContext.current();
         String val = creds.getCallsApiKey();
-        if (val != null) return val;
-        if (defaultCallsApiKey != null && !defaultCallsApiKey.isBlank()) return defaultCallsApiKey;
-        return getApiKey();
+        return val != null ? val : getApiKey();
     }
 
     private String getCallsApiToken() {
         AuthCredentials creds = AuthContext.current();
         String val = creds.getCallsApiToken();
-        if (val != null) return val;
-        if (defaultCallsApiToken != null && !defaultCallsApiToken.isBlank()) return defaultCallsApiToken;
-        return getApiToken();
+        return val != null ? val : getApiToken();
     }
 
     private String getCallsAccountId() {
         AuthCredentials creds = AuthContext.current();
         String val = creds.getCallsAccountId();
-        if (val != null) return val;
-        if (defaultCallsAccountId != null && !defaultCallsAccountId.isBlank()) return defaultCallsAccountId;
-        return getAccountId();
+        return val != null ? val : getAccountId();
     }
 
     private String getCallsBaseUrl() {
@@ -175,21 +144,11 @@ public class VoiceBotService {
     }
 
     private String requireVoiceBotCreds() {
-        String error = AuthContext.requireVoicebot();
-        if (error != null) {
-            if (defaultApiKey != null && !defaultApiKey.isBlank()) return null;
-            return error;
-        }
-        return null;
+        return AuthContext.requireVoicebot();
     }
 
     private String requireCallsCreds() {
-        String error = AuthContext.requireCalls();
-        if (error != null) {
-            if (defaultCallsApiKey != null && !defaultCallsApiKey.isBlank()) return null;
-            return error;
-        }
-        return null;
+        return AuthContext.requireCalls();
     }
 
     private void validateId(String value, String name) {
@@ -240,8 +199,13 @@ public class VoiceBotService {
     }
 
     @Tool(name = "exotel_voicebot_delete",
-          description = "Deletes a VoiceBot by its ID (a soft delete: the bot stops taking calls and no tool restores it). Always confirm with the user before calling this tool.")
-    public String deleteVoiceBot(String voiceBotId) {
+          description = "Deletes a VoiceBot by its ID (a soft delete: the bot stops taking calls and no tool restores it). "
+              + "Requires confirm=true: without it nothing is deleted and the result is a preview of the bot. "
+              + "Always get the user's approval of that preview before calling again with confirm=true.")
+    public String deleteVoiceBot(String voiceBotId,
+            @org.springframework.ai.tool.annotation.ToolParam(required = false, description = "Must be true to delete. "
+                + "Without it nothing is deleted and the result is a preview of the bot; get the user's approval of that "
+                + "preview first.") Boolean confirm) {
         logger.info("Deleting VoiceBot: {}", sanitizeForLog(voiceBotId));
         try {
             String authErr = requireVoiceBotCreds();
@@ -249,6 +213,13 @@ public class VoiceBotService {
             validateId(voiceBotId, "voiceBotId");
             String url = getVoicebotBaseUrl() + "/accounts/" + getAccountId() + "/voicebots/" + voiceBotId;
             HttpEntity<Void> entity = new HttpEntity<>(jsonHeaders());
+            if (!Boolean.TRUE.equals(confirm)) {
+                ResponseEntity<String> current = restTemplate.exchange(url, HttpMethod.GET, entity, String.class);
+                return VoiceBotToolsService.confirmRequiredJson("delete VoiceBot " + voiceBotId,
+                        Map.of("voicebot_id", voiceBotId), VoiceBotBuilderTools.redactJsonText(current.getBody()),
+                        List.of("The bot stops taking calls at once, including from phone flows that point at it.",
+                                "This is a soft delete, but no tool restores the bot."));
+            }
             ResponseEntity<String> response = restTemplate.exchange(url, HttpMethod.DELETE, entity, String.class);
             String body = VoiceBotBuilderTools.redactJsonText(response.getBody());
             return (body != null && !body.isBlank()) ? body : "VoiceBot " + voiceBotId + " deleted successfully.";
@@ -318,7 +289,7 @@ public class VoiceBotService {
     public String makeOutboundBotCall(String toNumber, String voiceBotId, String callerId, String customField,
                                       Boolean record, String statusCallback) {
         logger.info("Outbound bot call — to={}, bot={}, record={}",
-                sanitizeForLog(toNumber), sanitizeForLog(voiceBotId), record);
+                LogRedact.number(toNumber), sanitizeForLog(voiceBotId), record);
         try {
             String authErr = requireVoiceBotCreds();
             if (authErr != null) return authErr;
@@ -492,18 +463,7 @@ public class VoiceBotService {
         headers.setContentType(MediaType.APPLICATION_JSON);
         headers.setAccept(List.of(MediaType.APPLICATION_JSON));
         headers.set("Authorization", "Basic " + basicToken());
-        String voicebotCookie = sanitize(defaultVoicebotSessionCookie);
-        String deviceCookie = sanitize(defaultDeviceSessionCookie);
-        if (!voicebotCookie.isBlank() && !deviceCookie.isBlank()) {
-            headers.set("Cookie", "voicebot_session_mum_prod=" + voicebotCookie
-                    + "; exotel_device_session_in=" + deviceCookie);
-        }
         return headers;
-    }
-
-    private String sanitize(String value) {
-        if (value == null) return "";
-        return value.replaceAll("[\\r\\n]", "");
     }
 
     private String basicToken() {
@@ -519,12 +479,14 @@ public class VoiceBotService {
     }
 
     private String errorMsg(String method, HttpClientErrorException e) {
-        logger.error("{} API error: {} - {}", method, e.getStatusCode(), e.getResponseBodyAsString());
+        logger.error("{} API error: {} - {}", method, e.getStatusCode(), LogRedact.size(e.getResponseBodyAsString()));
+        logger.debug("{} API error body: {}", method, LogRedact.snippet(e.getResponseBodyAsString()));
         return "Error " + e.getStatusCode().value() + ": " + method + " request failed";
     }
 
     private String serverErrorMsg(String method, HttpServerErrorException e) {
-        logger.error("{} server error: {} - {}", method, e.getStatusCode(), e.getResponseBodyAsString());
+        logger.error("{} server error: {} - {}", method, e.getStatusCode(), LogRedact.size(e.getResponseBodyAsString()));
+        logger.debug("{} server error body: {}", method, LogRedact.snippet(e.getResponseBodyAsString()));
         return "Error " + e.getStatusCode().value() + ": " + method + " — upstream service unavailable";
     }
 }

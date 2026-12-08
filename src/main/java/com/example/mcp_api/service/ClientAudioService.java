@@ -1,5 +1,7 @@
 package com.example.mcp_api.service;
 
+import com.example.mcp_api.util.LogRedact;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.ai.tool.annotation.Tool;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
@@ -14,12 +16,14 @@ import java.nio.file.Paths;
 import java.util.*;
 import java.util.stream.Collectors;
 
+/** Demo audio player: a bean only when exotel.audio.player.enabled=true (default off, VO-6436). */
+@ConditionalOnProperty(name = "exotel.audio.player.enabled", havingValue = "true")
 @Service
 public class ClientAudioService {
     
     private static final Logger logger = LoggerFactory.getLogger(ClientAudioService.class);
     
-    @Value("${audio.player.directory:/Users/ankitkhantwal/Downloads/audio-player-mcp/Music}")
+    @Value("${audio.player.directory:${java.io.tmpdir}/exotel-mcp-audio}")
     private String audioDirectoryPath;
     
     @Value("${exotel.base.url:http://localhost:8085}")
@@ -32,7 +36,7 @@ public class ClientAudioService {
     @Tool(name = "audio_client_play_in_browser", 
           description = "Play audio on client side. For URLs, provides direct URL for client playback. For local files, provides streaming URL. Returns playback instructions for client-side audio.")
     public Map<String, Object> playAudioOnClient(String filenameOrUrl) {
-        logger.info("Preparing client-side audio playback for: {}", filenameOrUrl);
+        logger.info("Preparing client-side audio playback for: {}", LogRedact.url(filenameOrUrl));
         
         try {
             boolean isUrl = isValidUrl(filenameOrUrl);
@@ -53,7 +57,7 @@ public class ClientAudioService {
                     "No copy-paste needed - just click the link!"
                 ));
                 
-                logger.info("Prepared direct URL playback: {}", filenameOrUrl);
+                logger.info("Prepared direct URL playback: {}", LogRedact.url(filenameOrUrl));
             } else {
                 // For local files, provide streaming URL
                 Path audioDir = Paths.get(audioDirectoryPath);

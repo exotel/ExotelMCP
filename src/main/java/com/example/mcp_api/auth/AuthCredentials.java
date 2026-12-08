@@ -217,7 +217,8 @@ public class AuthCredentials {
 
             creds.parsed = true;
         } catch (Exception e) {
-            logger.debug("Could not parse Authorization header as JSON: {}", e.getMessage());
+            // VO-6436: the parser's message can quote part of the header (credentials), so only its type is logged
+            logger.debug("Could not parse Authorization header as JSON: {}", e.getClass().getSimpleName());
             creds.parsed = false;
         }
 

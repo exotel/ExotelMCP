@@ -1,5 +1,6 @@
 package com.example.mcp_api.service;
 
+import com.example.mcp_api.util.LogRedact;
 import com.example.mcp_api.auth.AuthContext;
 import com.example.mcp_api.auth.AuthCredentials;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -136,7 +137,8 @@ public class WhatsAppService {
         } catch (HttpStatusCodeException e) {
             // Pass the upstream error through so the agent sees the real reason
             // (e.g. template not found, 24h window, sender not WhatsApp-enabled).
-            logger.error("WhatsApp send failed: {} - {}", e.getStatusCode(), e.getResponseBodyAsString());
+            logger.error("WhatsApp send failed: {} - {}", e.getStatusCode(), LogRedact.size(e.getResponseBodyAsString()));
+            logger.debug("WhatsApp error body: {}", LogRedact.snippet(e.getResponseBodyAsString()));
             String respBody = e.getResponseBodyAsString();
             if (respBody != null && !respBody.isBlank()) {
                 return respBody; // Exotel returns a JSON error body

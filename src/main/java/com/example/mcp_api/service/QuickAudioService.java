@@ -1,5 +1,6 @@
 package com.example.mcp_api.service;
 
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.ai.tool.annotation.Tool;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
@@ -8,6 +9,8 @@ import org.slf4j.LoggerFactory;
 
 import java.util.*;
 
+/** Demo audio player: a bean only when exotel.audio.player.enabled=true (default off, VO-6436). */
+@ConditionalOnProperty(name = "exotel.audio.player.enabled", havingValue = "true")
 @Service
 public class QuickAudioService {
     

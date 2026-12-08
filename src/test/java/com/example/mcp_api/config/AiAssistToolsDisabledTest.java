@@ -50,6 +50,7 @@ class AiAssistToolsDisabledTest {
         config = new StreamableHttpConfig();
         ReflectionTestUtils.setField(config, "exotelService", mock(ExotelService.class));
         ReflectionTestUtils.setField(config, "quickAudioService", mock(QuickAudioService.class));
+        ReflectionTestUtils.setField(config, "audioPlayerEnabled", true); // off by default (VO-6436)
         ReflectionTestUtils.setField(config, "cqaService", mock(CqaService.class));
         ReflectionTestUtils.setField(config, "voiceBotService", mock(VoiceBotService.class));
         ReflectionTestUtils.setField(config, "voiceBotAdminTools", mock(VoiceBotAdminTools.class));
