@@ -102,6 +102,15 @@ class FederationFlagTest {
     }
 
     @Test
+    void oneToolsListAsksEachEndpointWhetherItServesOnce() {
+        listed();
+
+        // Not once per replaced built-in tool (44): with a slow endpoint each of those would be a slow request.
+        verify(remote, org.mockito.Mockito.times(1)).serves("voicebot");
+        verify(remote, org.mockito.Mockito.times(1)).serves("tools-server");
+    }
+
+    @Test
     void theToolserverToolsetTakesTheToolsServerEndpointTools() {
         assertEquals(Set.of("exotel_voicebot_list_tables"), endpointTools(listedWith("toolserver")));
         assertEquals(Set.of("exotel_voicebot_list_voicebots"), endpointTools(listedWith("voicebot")));

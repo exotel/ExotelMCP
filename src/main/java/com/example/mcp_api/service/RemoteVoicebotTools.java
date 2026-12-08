@@ -60,6 +60,8 @@ public class RemoteVoicebotTools {
     private static final ParameterizedTypeReference<Map<String, Object>> JSON_OBJECT = new ParameterizedTypeReference<>() {};
     /** How long a failed tools/list is remembered, so a broken upstream does not slow every listing. */
     private static final long FAILURE_CACHE_MILLIS = 15_000;
+    /** {@link #FAILURE_CACHE_MILLIS}; a field so a test can use a short time. */
+    long failureCacheMillis = FAILURE_CACHE_MILLIS;
 
     @Value("${exotel.remote.voicebot.prefix:exotel_voicebot_}")
     String prefix;
@@ -288,14 +290,16 @@ public class RemoteVoicebotTools {
             return new CachedList(List.of(), Long.MAX_VALUE, null);
         }
         CachedList cached = cache.get(endpoint);
-        long now = System.currentTimeMillis();
-        if (cached != null && cached.expiresAtMillis() > now) {
+        if (cached != null && cached.expiresAtMillis() > System.currentTimeMillis()) {
             return cached;
         }
+        // Each expiry counts from when the answer or the failure came back, not from when the request started:
+        // a failure slower than failureCacheMillis would otherwise be stored already expired, and every lookup
+        // would call the failing endpoint again.
         try {
             Map<String, Object> result = rpc(endpoint, source.basicToken().get(), "tools/list", Map.of());
             List<Map<String, Object>> offered = filterAndPrefix(source, result.get("tools"));
-            CachedList fresh = new CachedList(offered, now + refreshSeconds * 1000, null);
+            CachedList fresh = new CachedList(offered, System.currentTimeMillis() + refreshSeconds * 1000, null);
             cache.put(endpoint, fresh);
             lastGood.put(endpoint, offered);
             return fresh;
@@ -305,9 +309,10 @@ public class RemoteVoicebotTools {
             List<Map<String, Object>> kept = lastGood.get(endpoint);
             logger.warn("Remote {} tools/list failed: {}{}", source.key(), describe(e),
                     kept == null ? "" : "; serving the last list");
+            long retryAt = System.currentTimeMillis() + failureCacheMillis;
             CachedList listing = kept == null
-                    ? new CachedList(List.of(), now + FAILURE_CACHE_MILLIS, describe(e))
-                    : new CachedList(kept, now + FAILURE_CACHE_MILLIS, null);
+                    ? new CachedList(List.of(), retryAt, describe(e))
+                    : new CachedList(kept, retryAt, null);
             cache.put(endpoint, listing);
             return listing;
         }

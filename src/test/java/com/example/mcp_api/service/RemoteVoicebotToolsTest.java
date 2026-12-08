@@ -40,6 +40,8 @@ class RemoteVoicebotToolsTest {
     private final List<JsonNode> calls = new CopyOnWriteArrayList<>();
     private final AtomicInteger listStatus = new AtomicInteger(200);
     private final AtomicInteger callStatus = new AtomicInteger(200);
+    /** How long the stand-in waits before it answers a tools/list. */
+    private final AtomicInteger listDelayMillis = new AtomicInteger(0);
     private HttpServer server;
     private RemoteVoicebotTools remote;
     /** The Tools Server source is off (empty base URL) unless a test sets this on {@code remote}. */
@@ -55,6 +57,11 @@ class RemoteVoicebotToolsTest {
             String answer;
             int status = 200;
             if ("tools/list".equals(request.path("method").asText())) {
+                try {
+                    Thread.sleep(listDelayMillis.get());
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
                 status = listStatus.get();
                 answer = TOOLS;
             } else {
@@ -248,6 +255,21 @@ class RemoteVoicebotToolsTest {
                 result.toString());
         assertTrue(calls.isEmpty(), "nothing is forwarded");
         assertNull(remote.callTool("exotel_send_sms", Map.of()), "another product's name is still unknown here");
+    }
+
+    @Test
+    void aFailureSlowerThanTheFailureTimeIsStillRemembered() {
+        // The endpoint fails after 400 ms; a failure is remembered for 200 ms from when it came back. Counted from
+        // when the request started, the entry would be stored already expired and every lookup would call again.
+        remote.failureCacheMillis = 200;
+        listDelayMillis.set(400);
+        listStatus.set(503);
+
+        assertFalse(remote.serves("voicebot"));
+        assertFalse(remote.serves("voicebot"));
+        assertFalse(remote.serves("voicebot"));
+
+        assertEquals(1, paths.size(), "one upstream request for three lookups");
     }
 
     @Test

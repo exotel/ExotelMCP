@@ -119,6 +119,12 @@ public class StreamableHttpConfig {
         return remoteVoicebotTools.serves(FederatedToolNames.source(toolName));
     }
 
+    /** {@link #replacedForThisCaller(String)} with the served endpoints already known, so no endpoint is asked. */
+    boolean replacedForThisCaller(String toolName, java.util.Set<String> servedSources) {
+        if (!federated() || !REPLACED_BY_FEDERATED.contains(toolName)) return false;
+        return servedSources.contains(FederatedToolNames.source(toolName));
+    }
+
     /** The endpoints that serve this caller tools now; empty in the legacy setup. */
     java.util.Set<String> servedSources() {
         java.util.Set<String> served = new java.util.HashSet<>();
@@ -154,6 +160,19 @@ public class StreamableHttpConfig {
      */
     boolean isSwitchedOff(String toolName) {
         if (toolName != null && replacedForThisCaller(toolName)) return true;
+        return isSwitchedOffByBaseUrl(toolName);
+    }
+
+    /**
+     * {@link #isSwitchedOff(String)} for one tools/list: the served endpoints are worked out once per request and
+     * passed in, so the check of each built-in tool does not ask the endpoints again.
+     */
+    boolean isSwitchedOff(String toolName, java.util.Set<String> servedSources) {
+        if (toolName != null && replacedForThisCaller(toolName, servedSources)) return true;
+        return isSwitchedOffByBaseUrl(toolName);
+    }
+
+    private boolean isSwitchedOffByBaseUrl(String toolName) {
         if (toolName == null || "exotel_voicebot_guide".equals(toolName)) return false;
         if (toolName.startsWith("exotel_tools_server_")) return blank(toolsServerBaseUrl);
         if (!toolName.startsWith("exotel_voicebot_")) return false;
@@ -364,7 +383,7 @@ public class StreamableHttpConfig {
             Method[] methods = service.getClass().getDeclaredMethods();
             for (Method method : methods) {
                 Tool toolAnnotation = method.getAnnotation(Tool.class);
-                if (toolAnnotation != null && !isSwitchedOff(toolAnnotation.name())
+                if (toolAnnotation != null && !isSwitchedOff(toolAnnotation.name(), servedSources)
                         && inToolsets(toolAnnotation.name(), toolsets)) {
                     Map<String, Object> toolInfo = new HashMap<>();
                     toolInfo.put("name", toolAnnotation.name());
