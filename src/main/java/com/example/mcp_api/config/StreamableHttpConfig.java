@@ -377,7 +377,11 @@ public class StreamableHttpConfig {
     private Map<String, Object> createToolsListResponse(Object id) {
         List<Map<String, Object>> tools = new ArrayList<>();
         java.util.Set<String> toolsets = requestedToolsets();
-        java.util.Set<String> servedSources = servedSources();
+        // Each endpoint is read once for this answer: which endpoints serve, the Tools Server's names and the
+        // endpoint tools all come from this one snapshot, so a failing endpoint is asked at most once.
+        com.example.mcp_api.service.RemoteVoicebotTools.Listing remoteListing =
+                federated() ? remoteVoicebotTools.snapshot() : null;
+        java.util.Set<String> servedSources = remoteListing == null ? java.util.Set.of() : remoteListing.servedSources();
         
         for (Object service : toolServices()) {
             Method[] methods = service.getClass().getDeclaredMethods();
@@ -445,13 +449,13 @@ public class StreamableHttpConfig {
         }
             
         // Federated: the endpoints' tools come after the built-in ones; a built-in name is never replaced.
-        if (federated()) {
+        if (remoteListing != null) {
             java.util.Set<Object> builtIn = new java.util.HashSet<>();
             tools.forEach(tool -> builtIn.add(tool.get("name")));
             // An endpoint tool carries the voicebot prefix whichever service it comes from, so the toolserver
             // toolset is matched on where the tool comes from, not on its name.
-            java.util.Set<String> fromToolsServer = remoteVoicebotTools.namesFrom(FederatedToolNames.TOOLS_SERVER);
-            for (Map<String, Object> remote : remoteVoicebotTools.listTools()) {
+            java.util.Set<String> fromToolsServer = remoteListing.namesFrom(FederatedToolNames.TOOLS_SERVER);
+            for (Map<String, Object> remote : remoteListing.tools()) {
                 Object name = remote.get("name");
                 boolean wanted = fromToolsServer.contains(name)
                         ? toolsets.isEmpty() || toolsets.contains("toolserver")

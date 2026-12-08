@@ -42,6 +42,8 @@ class RemoteVoicebotToolsTest {
     private final AtomicInteger callStatus = new AtomicInteger(200);
     /** How long the stand-in waits before it answers a tools/list. */
     private final AtomicInteger listDelayMillis = new AtomicInteger(0);
+    /** How long the stand-in waits before it answers a tools/call. */
+    private final AtomicInteger callDelayMillis = new AtomicInteger(0);
     private HttpServer server;
     private RemoteVoicebotTools remote;
     /** The Tools Server source is off (empty base URL) unless a test sets this on {@code remote}. */
@@ -65,6 +67,11 @@ class RemoteVoicebotToolsTest {
                 status = listStatus.get();
                 answer = TOOLS;
             } else {
+                try {
+                    Thread.sleep(callDelayMillis.get());
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
                 calls.add(request.path("params"));
                 status = callStatus.get();
                 answer = "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"ok\"}],\"isError\":false}}";
@@ -75,6 +82,8 @@ class RemoteVoicebotToolsTest {
             exchange.getResponseBody().write(bytes);
             exchange.close();
         });
+        // One thread per request, so a stand-in that is still waiting does not hold the next request back.
+        server.setExecutor(java.util.concurrent.Executors.newCachedThreadPool());
         server.start();
 
         remote = new RemoteVoicebotTools();
@@ -270,6 +279,69 @@ class RemoteVoicebotToolsTest {
         assertFalse(remote.serves("voicebot"));
 
         assertEquals(1, paths.size(), "one upstream request for three lookups");
+    }
+
+    @Test
+    void aToolsListSlowerThanTheListTimeoutFailsAtTheListTimeout() {
+        remote.listTimeoutMillis = 300;
+        remote.init();
+        listDelayMillis.set(2_000);
+
+        long start = System.currentTimeMillis();
+        assertFalse(remote.serves("voicebot"));
+        long took = System.currentTimeMillis() - start;
+
+        assertTrue(took < 1_500, "failed at the list timeout, not after the endpoint's 2 s: " + took + " ms");
+        assertEquals(1, paths.size());
+    }
+
+    @Test
+    void aToolCallKeepsTheLongerCallTimeout() {
+        remote.listTimeoutMillis = 300;
+        remote.init();
+        callDelayMillis.set(800);
+
+        Map<String, Object> result = remote.callTool("exotel_voicebot_list_voicebots", Map.of());
+
+        assertEquals(false, result.get("isError"), "a call slower than the list timeout still gets its answer");
+    }
+
+    @Test
+    void bothEndpointsHangingAreEachAskedOnceForOneListing() {
+        // Both endpoints on and neither answering in time: one snapshot asks each once, and a second snapshot
+        // right after asks neither (the failures are remembered).
+        remote.toolsServerDefaultBaseUrl = toolsServerBaseUrl;
+        remote.listTimeoutMillis = 300;
+        remote.init();
+        listDelayMillis.set(2_000);
+
+        long start = System.currentTimeMillis();
+        RemoteVoicebotTools.Listing listing = remote.snapshot();
+        long took = System.currentTimeMillis() - start;
+
+        assertEquals(Set.of(), listing.servedSources());
+        assertTrue(listing.tools().isEmpty());
+        assertEquals(2, paths.size(), "one tools/list to each endpoint: " + paths);
+        assertTrue(took < 1_500, "two list timeouts, not two endpoint delays: " + took + " ms");
+
+        RemoteVoicebotTools.Listing again = remote.snapshot();
+        assertEquals(Set.of(), again.servedSources());
+        assertEquals(2, paths.size(), "no further request while the failures are remembered");
+    }
+
+    @Test
+    void aSnapshotGivesEachSourcesToolsAndTheMergedList() {
+        remote.readOnly = false;
+        remote.toolsServerDefaultBaseUrl = toolsServerBaseUrl;
+
+        RemoteVoicebotTools.Listing listing = remote.snapshot();
+
+        assertEquals(Set.of("voicebot", "tools-server"), listing.servedSources());
+        assertTrue(listing.serves("voicebot") && listing.serves("tools-server"));
+        assertEquals(Set.of("exotel_voicebot_list_voicebots", "exotel_voicebot_create_persona", "exotel_voicebot_no_hint"),
+                listing.namesFrom("tools-server"));
+        assertEquals(3, listing.tools().size(), "both stand-ins list the same names: the voicebot copy is kept");
+        assertEquals(2, paths.size());
     }
 
     @Test

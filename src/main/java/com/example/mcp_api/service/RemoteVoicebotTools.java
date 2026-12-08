@@ -105,12 +105,26 @@ public class RemoteVoicebotTools {
     @Value("${exotel.remote.max-connections:100}")
     int maxConnections = DEFAULT_MAX_CONNECTIONS;
 
+    /**
+     * How long an endpoint's tools/list may take before it counts as failed. Short, because tools/list is the one
+     * list for every product: an endpoint that does not answer must not hold every caller's list for the 30 s a
+     * tool call may take.
+     */
+    @Value("${exotel.remote.list-timeout-millis:5000}")
+    int listTimeoutMillis = DEFAULT_LIST_TIMEOUT_MILLIS;
+
     static final int DEFAULT_MAX_CONNECTIONS_PER_HOST = 50;
     static final int DEFAULT_MAX_CONNECTIONS = 100;
+    static final int DEFAULT_LIST_TIMEOUT_MILLIS = 5_000;
+    /** How long a tool call may take to answer. */
+    static final int CALL_READ_TIMEOUT_MILLIS = 30_000;
     /** How long a call waits for a free upstream connection before it fails, instead of queueing without end. */
     static final int POOL_WAIT_MILLIS = 5_000;
 
+    /** Tool calls. */
     private RestTemplate restTemplate;
+    /** tools/list, on the same connection pool with {@link #listTimeoutMillis} as its read timeout. */
+    private RestTemplate listRestTemplate;
     private final Map<String, CachedList> cache = new ConcurrentHashMap<>();
     /** Same-name tools already reported, so the warning is written once per name. */
     private final Set<String> warnedDuplicates = ConcurrentHashMap.newKeySet();
@@ -176,7 +190,9 @@ public class RemoteVoicebotTools {
 
     @jakarta.annotation.PostConstruct
     void init() {
-        this.restTemplate = createRestTemplate(sslVerify, maxConnectionsPerHost, maxConnections);
+        var httpClient = createHttpClient(sslVerify, maxConnectionsPerHost, maxConnections);
+        this.restTemplate = restTemplate(httpClient, CALL_READ_TIMEOUT_MILLIS);
+        this.listRestTemplate = restTemplate(httpClient, listTimeoutMillis);
     }
 
     /** Never follows a redirect: a 3xx becomes an error, as in every other upstream client (UpstreamRedirectGuard). */
@@ -184,28 +200,40 @@ public class RemoteVoicebotTools {
         return createRestTemplate(verifySsl, DEFAULT_MAX_CONNECTIONS_PER_HOST, DEFAULT_MAX_CONNECTIONS);
     }
 
+    static RestTemplate createRestTemplate(boolean verifySsl, int maxPerHost, int maxTotal) {
+        return restTemplate(createHttpClient(verifySsl, maxPerHost, maxTotal), CALL_READ_TIMEOUT_MILLIS);
+    }
+
     /**
      * The client for the service endpoints. The pool sizes are set here: the HttpClient defaults (5 per host,
-     * 25 in all) would cap each service at a few dozen calls a second. A call that finds the pool full waits
-     * at most {@link #POOL_WAIT_MILLIS} and then fails with an error, so a stuck upstream cannot queue every
-     * request behind it. A request is sent once: the HttpClient default would send a POST again after a 503 or
-     * a 429, and a tool call that creates something must not run twice.
+     * 25 in all) would cap each service at a few dozen calls a second. A request is sent once: the HttpClient
+     * default would send a POST again after a 503 or a 429, and a tool call that creates something must not run
+     * twice.
      */
-    static RestTemplate createRestTemplate(boolean verifySsl, int maxPerHost, int maxTotal) {
+    static org.apache.hc.client5.http.impl.classic.CloseableHttpClient createHttpClient(boolean verifySsl,
+                                                                                         int maxPerHost, int maxTotal) {
         try {
-            var httpClient = HttpClients.custom().setConnectionManager(connectionManager(verifySsl, maxPerHost, maxTotal))
+            return HttpClients.custom().setConnectionManager(connectionManager(verifySsl, maxPerHost, maxTotal))
                     .disableRedirectHandling()
                     .disableAutomaticRetries()
                     .addResponseInterceptorFirst(UpstreamRedirectGuard.apacheInterceptor())
                     .build();
-            var factory = new HttpComponentsClientHttpRequestFactory(httpClient);
-            factory.setConnectTimeout(10_000);
-            factory.setConnectionRequestTimeout(POOL_WAIT_MILLIS);
-            factory.setReadTimeout(30_000);
-            return new RestTemplate(factory);
         } catch (Exception e) {
-            throw new RuntimeException("Failed to create RestTemplate", e);
+            throw new RuntimeException("Failed to create the upstream HTTP client", e);
         }
+    }
+
+    /**
+     * A RestTemplate on {@code httpClient} with its own read timeout. A call that finds the pool full waits at
+     * most {@link #POOL_WAIT_MILLIS} and then fails with an error, so a stuck upstream cannot queue every request
+     * behind it.
+     */
+    static RestTemplate restTemplate(org.apache.hc.client5.http.classic.HttpClient httpClient, int readTimeoutMillis) {
+        var factory = new HttpComponentsClientHttpRequestFactory(httpClient);
+        factory.setConnectTimeout(10_000);
+        factory.setConnectionRequestTimeout(POOL_WAIT_MILLIS);
+        factory.setReadTimeout(readTimeoutMillis);
+        return new RestTemplate(factory);
     }
 
     static PoolingHttpClientConnectionManager connectionManager(boolean verifySsl, int maxPerHost, int maxTotal)
@@ -235,9 +263,49 @@ public class RemoteVoicebotTools {
      * here and in {@link #callTool}. A failing source adds nothing.
      */
     public List<Map<String, Object>> listTools() {
+        return snapshot().tools();
+    }
+
+    /**
+     * What the endpoints offer this caller, read once: each source's tools ({@code bySource}, in listing order,
+     * empty for a source that offers nothing or failed) and the merged list a caller sees ({@code tools}).
+     */
+    public record Listing(Map<String, List<Map<String, Object>>> bySource, List<Map<String, Object>> tools) {
+
+        /** True when the source offers this caller at least one tool. */
+        public boolean serves(String sourceKey) {
+            List<Map<String, Object>> tools = bySource.get(sourceKey);
+            return tools != null && !tools.isEmpty();
+        }
+
+        /** The sources that offer this caller at least one tool. */
+        public Set<String> servedSources() {
+            Set<String> served = new java.util.HashSet<>();
+            bySource.forEach((key, tools) -> {
+                if (!tools.isEmpty()) served.add(key);
+            });
+            return served;
+        }
+
+        /** The names, with the prefix, of the tools one source offers. */
+        public Set<String> namesFrom(String sourceKey) {
+            Set<String> names = new java.util.HashSet<>();
+            bySource.getOrDefault(sourceKey, List.of()).forEach(tool -> names.add(String.valueOf(tool.get("name"))));
+            return names;
+        }
+    }
+
+    /**
+     * Each source's list, read once for this request. A tools/list answer takes everything it needs from one
+     * snapshot, so a failing endpoint is asked at most once per request, however long its failure takes.
+     */
+    public Listing snapshot() {
+        Map<String, List<Map<String, Object>>> bySource = new LinkedHashMap<>();
         Map<Object, Map<String, Object>> byName = new LinkedHashMap<>();
         for (Source source : sources()) {
-            for (Map<String, Object> tool : listTools(source)) {
+            List<Map<String, Object>> tools = listTools(source);
+            bySource.put(source.key(), tools);
+            for (Map<String, Object> tool : tools) {
                 if (byName.putIfAbsent(tool.get("name"), tool) != null
                         && warnedDuplicates.add(source.key() + " " + tool.get("name"))) {
                     logger.warn("Remote {} tool {} is not offered: an earlier source serves the same name",
@@ -245,7 +313,7 @@ public class RemoteVoicebotTools {
                 }
             }
         }
-        return new ArrayList<>(byName.values());
+        return new Listing(bySource, new ArrayList<>(byName.values()));
     }
 
     /**
@@ -297,7 +365,7 @@ public class RemoteVoicebotTools {
         // a failure slower than failureCacheMillis would otherwise be stored already expired, and every lookup
         // would call the failing endpoint again.
         try {
-            Map<String, Object> result = rpc(endpoint, source.basicToken().get(), "tools/list", Map.of());
+            Map<String, Object> result = rpc(listRestTemplate, endpoint, source.basicToken().get(), "tools/list", Map.of());
             List<Map<String, Object>> offered = filterAndPrefix(source, result.get("tools"));
             CachedList fresh = new CachedList(offered, System.currentTimeMillis() + refreshSeconds * 1000, null);
             cache.put(endpoint, fresh);
@@ -338,7 +406,7 @@ public class RemoteVoicebotTools {
                 Map<String, Object> params = new LinkedHashMap<>();
                 params.put("name", remoteName);
                 params.put("arguments", arguments == null ? Map.of() : arguments);
-                Map<String, Object> result = rpc(source.endpoint().get(), source.basicToken().get(), "tools/call", params);
+                Map<String, Object> result = rpc(restTemplate, source.endpoint().get(), source.basicToken().get(), "tools/call", params);
                 logUsage(source, remoteName, httpStatus(result), Boolean.TRUE.equals(result.get("isError")), started);
                 return result;
             } catch (Exception e) {
@@ -419,7 +487,8 @@ public class RemoteVoicebotTools {
     }
 
     @SuppressWarnings("unchecked")
-    private Map<String, Object> rpc(String endpoint, String basicToken, String method, Map<String, Object> params) {
+    private Map<String, Object> rpc(RestTemplate client, String endpoint, String basicToken, String method,
+                                    Map<String, Object> params) {
         HttpHeaders headers = new HttpHeaders();
         headers.setContentType(MediaType.APPLICATION_JSON);
         headers.setAccept(List.of(MediaType.APPLICATION_JSON));
@@ -432,7 +501,7 @@ public class RemoteVoicebotTools {
         request.put("params", params);
 
         ResponseEntity<Map<String, Object>> response =
-                restTemplate.exchange(endpoint, HttpMethod.POST, new HttpEntity<>(request, headers), JSON_OBJECT);
+                client.exchange(endpoint, HttpMethod.POST, new HttpEntity<>(request, headers), JSON_OBJECT);
         Map<String, Object> body = response.getBody();
         if (body == null) {
             throw new IllegalStateException("empty answer");

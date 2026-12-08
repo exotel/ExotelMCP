@@ -70,7 +70,34 @@ class FederationFlagTest {
         when(remote.serves(any())).thenReturn(true);
         when(remote.prefix()).thenReturn("exotel_voicebot_");
         when(remote.namesFrom("tools-server")).thenReturn(Set.of("exotel_voicebot_list_tables"));
+        when(remote.snapshot()).thenAnswer(invocation -> listing());
         ReflectionTestUtils.setField(config, "remoteVoicebotTools", remote);
+    }
+
+    private boolean voicebotServes = true;
+    private boolean toolsServerServes = true;
+
+    /** Which endpoints offer this caller tools, for both the per-tool check and the tools/list snapshot. */
+    private void endpoints(boolean voicebot, boolean toolsServer) {
+        voicebotServes = voicebot;
+        toolsServerServes = toolsServer;
+        when(remote.serves("voicebot")).thenReturn(voicebot);
+        when(remote.serves("tools-server")).thenReturn(toolsServer);
+    }
+
+    private RemoteVoicebotTools.Listing listing() {
+        Map<String, Object> listVoicebots = Map.of("name", "exotel_voicebot_list_voicebots", "description", "Lists voicebots",
+                "inputSchema", Map.of("type", "object"));
+        Map<String, Object> listTables = Map.of("name", "exotel_voicebot_list_tables", "description", "Lists tables",
+                "inputSchema", Map.of("type", "object"));
+        List<Map<String, Object>> voicebot = voicebotServes ? List.of(listVoicebots) : List.of();
+        List<Map<String, Object>> toolsServer = toolsServerServes ? List.of(listTables) : List.of();
+        Map<String, List<Map<String, Object>>> bySource = new java.util.LinkedHashMap<>();
+        bySource.put("voicebot", voicebot);
+        bySource.put("tools-server", toolsServer);
+        List<Map<String, Object>> all = new java.util.ArrayList<>(voicebot);
+        all.addAll(toolsServer);
+        return new RemoteVoicebotTools.Listing(bySource, all);
     }
 
     @Test
@@ -102,12 +129,15 @@ class FederationFlagTest {
     }
 
     @Test
-    void oneToolsListAsksEachEndpointWhetherItServesOnce() {
+    void oneToolsListReadsTheEndpointsOnce() {
         listed();
 
-        // Not once per replaced built-in tool (44): with a slow endpoint each of those would be a slow request.
-        verify(remote, org.mockito.Mockito.times(1)).serves("voicebot");
-        verify(remote, org.mockito.Mockito.times(1)).serves("tools-server");
+        // One snapshot answers everything: which endpoints serve, the Tools Server's names and the endpoint tools.
+        // Not a lookup per replaced built-in tool (44), and not a second round at the end of the answer.
+        verify(remote, org.mockito.Mockito.times(1)).snapshot();
+        verify(remote, never()).serves(any());
+        verify(remote, never()).namesFrom(any());
+        verify(remote, never()).listTools();
     }
 
     @Test
@@ -129,7 +159,7 @@ class FederationFlagTest {
         assertTrue(federated.startsWith(StreamableHttpConfig.FEDERATED_GUIDE_NOTE), federated);
         assertTrue(federated.endsWith("Call exotel_voicebot_list_voicebots, then `create_tool`. exotel_voicebot_place_call stays."), federated);
 
-        when(remote.serves("tools-server")).thenReturn(false);
+        endpoints(true, false);
         assertTrue(text(call("exotel_voicebot_guide")).endsWith("Call exotel_voicebot_list_voicebots, then `tool_create`. exotel_voicebot_place_call stays."));
 
         ReflectionTestUtils.setField(config, "legacyVoicebotTools", true);
@@ -162,7 +192,7 @@ class FederationFlagTest {
     @Test
     void anEndpointThatOffersThisCallerNothingLeavesItsBuiltInsInPlace() {
         // Prod before its endpoints are switched on, an endpoint that is down, or a caller with admin credentials only.
-        when(remote.serves("voicebot")).thenReturn(false);
+        endpoints(false, true);
         Set<String> tools = listed();
         Set<String> voicebotReplaced = StreamableHttpConfig.REPLACED_BY_FEDERATED.stream()
                 .filter(n -> n.startsWith("exotel_voicebot_")).collect(Collectors.toSet());
@@ -170,7 +200,7 @@ class FederationFlagTest {
         assertFalse(tools.contains("exotel_tools_server_table_list"), "the Tools Server endpoint still serves, so its built-ins stay hidden");
         assertFalse(String.valueOf(call("exotel_voicebot_list_all")).contains("switched off"), "the built-in is not refused");
 
-        when(remote.serves("tools-server")).thenReturn(false);
+        endpoints(false, false);
         assertTrue(listed().containsAll(StreamableHttpConfig.REPLACED_BY_FEDERATED));
     }
 
