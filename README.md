@@ -556,9 +556,20 @@ For how-tos, rules and use-case playbooks, ask the agent to call `exotel_voicebo
 
 #### Tools served by the VoiceBot and Tools Server endpoints
 
-The voicebot application and the Tools Server each serve their own MCP endpoint. When an account's endpoint answers, this server offers that endpoint's tools, named `exotel_voicebot_<tool>`, and hides its own built-in tool for the same operation. An account whose endpoint does not answer keeps the built-in tools, so both sets of names can be in use on one server.
+The voicebot application and the Tools Server each serve their own MCP endpoint. With `VOICEBOT_LEGACY_TOOLS=false`, when an account's endpoint answers, this server offers that endpoint's tools, named `exotel_voicebot_<tool>`, and hides a built-in tool only when the endpoint offers that tool's own replacement. An account whose endpoint does not answer, or does not offer a replacement, keeps the built-in tool, so both sets of names can be in use on one server.
 
-- **Operators:** `VOICEBOT_LEGACY_TOOLS=true` keeps the built-in tools for every account and calls no endpoint. Set it on a deployment whose services have not turned their endpoints on. Unset, the endpoints are used. `REMOTE_VOICEBOT_DENY_TOOLS` and `REMOTE_TOOLS_SERVER_DENY_TOOLS` take single endpoint tools out.
+- **Operators:** `VOICEBOT_LEGACY_TOOLS` is `true` by default: the built-in tools for every account, and no endpoint is called. Set it to `false` on a deployment whose services serve their endpoints. `REMOTE_VOICEBOT_DENY_TOOLS` and `REMOTE_TOOLS_SERVER_DENY_TOOLS` take single endpoint tools out; the built-in tool they replace then comes back.
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `VOICEBOT_LEGACY_TOOLS` | `true` | `false` uses the services' endpoints |
+| `REMOTE_VOICEBOT_DENY_TOOLS`, `REMOTE_TOOLS_SERVER_DENY_TOOLS` | empty | Endpoint tools to leave out |
+| `REMOTE_VOICEBOT_READ_ONLY` | `false` | `true` offers only the endpoint tools marked read-only, plus `REMOTE_VOICEBOT_ALLOW_TOOLS` / `REMOTE_TOOLS_SERVER_ALLOW_TOOLS` |
+| `REMOTE_VOICEBOT_PREFIX` | `exotel_voicebot_` | Prefix of every endpoint tool |
+| `REMOTE_VOICEBOT_REFRESH_SECONDS` | `60` | How long an endpoint's tool list is cached, per endpoint and credential; a failure is cached for 15 s |
+| `REMOTE_LIST_TIMEOUT_MILLIS` | `5000` | Connect, pool wait and read limit for an endpoint's tool list; a caller waits at most this plus 0.5 s |
+| `REMOTE_MAX_CONNECTIONS_PER_HOST`, `REMOTE_MAX_CONNECTIONS` | `50`, `100` | Upstream connection pool |
+
 - **A call to a hidden built-in tool** returns an error that names the tool to call instead.
 - **Guide pages and tool descriptions** show each caller the names of the tools it has. A tool's parameters can differ from a guide's examples: read the tool's input schema.
 - **Built-in for every account:** `exotel_voicebot_place_call`, `exotel_voicebot_call_status`, `exotel_voicebot_list_phone_numbers`, `exotel_voicebot_guide` and `exotel_tools_server_tenant_create`.

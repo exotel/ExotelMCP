@@ -117,7 +117,16 @@ final class FederatedToolNames {
      * replacement. Names of tools whose endpoint does not serve the caller are left as they are.
      */
     static String rename(String text, String prefix, Set<String> servedSources) {
-        if (text == null || text.isEmpty() || servedSources.isEmpty()) {
+        Set<String> replaced = new java.util.HashSet<>();
+        for (String builtIn : REPLACEMENTS.keySet()) {
+            if (servedSources.contains(source(builtIn))) replaced.add(builtIn);
+        }
+        return renameReplaced(text, prefix, replaced);
+    }
+
+    /** As {@link #rename}, for exactly the built-in tools in {@code replacedBuiltIns}; every other name stays. */
+    static String renameReplaced(String text, String prefix, Set<String> replacedBuiltIns) {
+        if (text == null || text.isEmpty() || replacedBuiltIns.isEmpty()) {
             return text;
         }
         Matcher matcher = WRITTEN_NAME.matcher(text);
@@ -125,7 +134,7 @@ final class FederatedToolNames {
         while (matcher.find()) {
             String written = matcher.group(1);
             String builtIn = BUILT_IN_BY_WRITTEN_NAME.get(written);
-            if (!servedSources.contains(source(builtIn))) {
+            if (!replacedBuiltIns.contains(builtIn)) {
                 continue;
             }
             if (out == null) {

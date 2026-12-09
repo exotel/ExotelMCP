@@ -31,7 +31,12 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
@@ -118,6 +123,8 @@ public class RemoteVoicebotTools {
     static final int DEFAULT_LIST_TIMEOUT_MILLIS = 5_000;
     /** How long a tool call may take to answer. */
     static final int CALL_READ_TIMEOUT_MILLIS = 30_000;
+    static final int CALL_CONNECT_TIMEOUT_MILLIS = 10_000;
+    static final int TLS_HANDSHAKE_TIMEOUT_MILLIS = 10_000;
     /** How long a call waits for a free upstream connection before it fails, instead of queueing without end. */
     static final int POOL_WAIT_MILLIS = 5_000;
 
@@ -125,7 +132,18 @@ public class RemoteVoicebotTools {
     private RestTemplate restTemplate;
     /** tools/list, on the same connection pool with {@link #listTimeoutMillis} as its read timeout. */
     private RestTemplate listRestTemplate;
+    /** Listings by {@link #cacheKey}: endpoint and a hash of the caller's credential. */
     private final Map<String, CachedList> cache = new ConcurrentHashMap<>();
+    /** Reads in progress, by the same key: concurrent callers wait for one read instead of starting their own. */
+    private final Map<String, CompletableFuture<CachedList>> inFlight = new ConcurrentHashMap<>();
+    /** Runs tools/list reads, so a caller's wait can end at its deadline while a slow read goes on. */
+    private static final ExecutorService LIST_EXECUTOR = Executors.newCachedThreadPool(runnable -> {
+        Thread thread = new Thread(runnable, "remote-tools-list");
+        thread.setDaemon(true);
+        return thread;
+    });
+    /** Time a caller waits for a listing beyond the list timeout. */
+    static final long LIST_WAIT_MARGIN_MILLIS = 500;
     /** Same-name tools already reported, so the warning is written once per name. */
     private final Set<String> warnedDuplicates = ConcurrentHashMap.newKeySet();
 
@@ -191,8 +209,10 @@ public class RemoteVoicebotTools {
     @jakarta.annotation.PostConstruct
     void init() {
         var httpClient = createHttpClient(sslVerify, maxConnectionsPerHost, maxConnections);
-        this.restTemplate = restTemplate(httpClient, CALL_READ_TIMEOUT_MILLIS);
-        this.listRestTemplate = restTemplate(httpClient, listTimeoutMillis);
+        this.restTemplate = restTemplate(httpClient, CALL_CONNECT_TIMEOUT_MILLIS, POOL_WAIT_MILLIS, CALL_READ_TIMEOUT_MILLIS);
+        // tools/list: connect, pool wait and read are each bounded by the list timeout.
+        this.listRestTemplate = restTemplate(httpClient, listTimeoutMillis, Math.min(POOL_WAIT_MILLIS, listTimeoutMillis),
+                listTimeoutMillis);
     }
 
     /** Never follows a redirect: a 3xx becomes an error, as in every other upstream client (UpstreamRedirectGuard). */
@@ -201,7 +221,8 @@ public class RemoteVoicebotTools {
     }
 
     static RestTemplate createRestTemplate(boolean verifySsl, int maxPerHost, int maxTotal) {
-        return restTemplate(createHttpClient(verifySsl, maxPerHost, maxTotal), CALL_READ_TIMEOUT_MILLIS);
+        return restTemplate(createHttpClient(verifySsl, maxPerHost, maxTotal), CALL_CONNECT_TIMEOUT_MILLIS,
+                POOL_WAIT_MILLIS, CALL_READ_TIMEOUT_MILLIS);
     }
 
     /**
@@ -224,14 +245,14 @@ public class RemoteVoicebotTools {
     }
 
     /**
-     * A RestTemplate on {@code httpClient} with its own read timeout. A call that finds the pool full waits at
-     * most {@link #POOL_WAIT_MILLIS} and then fails with an error, so a stuck upstream cannot queue every request
-     * behind it.
+     * A RestTemplate on {@code httpClient} with its own timeouts. A call that finds the pool full waits at most
+     * {@code poolWaitMillis} and then fails with an error, so a stuck upstream cannot queue every request behind it.
      */
-    static RestTemplate restTemplate(org.apache.hc.client5.http.classic.HttpClient httpClient, int readTimeoutMillis) {
+    static RestTemplate restTemplate(org.apache.hc.client5.http.classic.HttpClient httpClient, int connectTimeoutMillis,
+                                     int poolWaitMillis, int readTimeoutMillis) {
         var factory = new HttpComponentsClientHttpRequestFactory(httpClient);
-        factory.setConnectTimeout(10_000);
-        factory.setConnectionRequestTimeout(POOL_WAIT_MILLIS);
+        factory.setConnectTimeout(connectTimeoutMillis);
+        factory.setConnectionRequestTimeout(poolWaitMillis);
         factory.setReadTimeout(readTimeoutMillis);
         return new RestTemplate(factory);
     }
@@ -244,7 +265,16 @@ public class RemoteVoicebotTools {
         }
         var connMgrBuilder = PoolingHttpClientConnectionManagerBuilder.create()
                 .setMaxConnPerRoute(maxPerHost)
-                .setMaxConnTotal(maxTotal);
+                .setMaxConnTotal(maxTotal)
+                // Defaults under the per-request timeouts, so no step of a request is left without a limit: a TLS
+                // handshake with a host that accepts the connection and then says nothing ends here too.
+                .setDefaultConnectionConfig(org.apache.hc.client5.http.config.ConnectionConfig.custom()
+                        .setConnectTimeout(org.apache.hc.core5.util.Timeout.ofMilliseconds(CALL_CONNECT_TIMEOUT_MILLIS))
+                        .setSocketTimeout(org.apache.hc.core5.util.Timeout.ofMilliseconds(CALL_READ_TIMEOUT_MILLIS))
+                        .build())
+                .setDefaultTlsConfig(org.apache.hc.client5.http.config.TlsConfig.custom()
+                        .setHandshakeTimeout(org.apache.hc.core5.util.Timeout.ofMilliseconds(TLS_HANDSHAKE_TIMEOUT_MILLIS))
+                        .build());
         if (!verifySsl) {
             SSLContext sslCtx = SSLContextBuilder.create()
                     .loadTrustMaterial(null, (chain, authType) -> true)
@@ -302,8 +332,17 @@ public class RemoteVoicebotTools {
     public Listing snapshot() {
         Map<String, List<Map<String, Object>>> bySource = new LinkedHashMap<>();
         Map<Object, Map<String, Object>> byName = new LinkedHashMap<>();
-        for (Source source : sources()) {
-            List<Map<String, Object>> tools = listTools(source);
+        // Both sources are asked at once, and the wait for both ends at one deadline: an endpoint that does not
+        // answer costs one list timeout, not one per source.
+        List<Source> sources = sources();
+        List<Pending> pending = new ArrayList<>();
+        for (Source source : sources) {
+            pending.add(startListing(source));
+        }
+        long deadline = System.currentTimeMillis() + listWaitMillis();
+        for (int i = 0; i < sources.size(); i++) {
+            Source source = sources.get(i);
+            List<Map<String, Object>> tools = await(source, pending.get(i), deadline).tools();
             bySource.put(source.key(), tools);
             for (Map<String, Object> tool : tools) {
                 if (byName.putIfAbsent(tool.get("name"), tool) != null
@@ -351,38 +390,107 @@ public class RemoteVoicebotTools {
     }
 
     private CachedList listing(Source source) {
+        return await(source, startListing(source), System.currentTimeMillis() + listWaitMillis());
+    }
+
+    /** How long a caller waits for a listing: the list timeout plus a margin, whatever the HTTP client does. */
+    private long listWaitMillis() {
+        return listTimeoutMillis + LIST_WAIT_MARGIN_MILLIS;
+    }
+
+    /**
+     * The source's list, cached or being read. The cache is per endpoint and per credential (a hash of it), so one
+     * caller's list or failure is never served to another caller of the same tenant. Concurrent callers with the
+     * same endpoint and credential share one read.
+     */
+    /** A listing being read, and its cache key (null when there is nothing to read). */
+    private record Pending(String key, CompletableFuture<CachedList> listing) {
+    }
+
+    private Pending startListing(Source source) {
         String endpoint;
+        String token;
         try {
             endpoint = source.endpoint().get();
+            token = source.basicToken().get();
         } catch (IllegalArgumentException e) {
-            return new CachedList(List.of(), Long.MAX_VALUE, null);
+            return new Pending(null, CompletableFuture.completedFuture(new CachedList(List.of(), Long.MAX_VALUE, null)));
         }
-        CachedList cached = cache.get(endpoint);
+        String key = cacheKey(endpoint, token);
+        CachedList cached = cache.get(key);
         if (cached != null && cached.expiresAtMillis() > System.currentTimeMillis()) {
-            return cached;
+            return new Pending(key, CompletableFuture.completedFuture(cached));
         }
+        return new Pending(key, inFlight.computeIfAbsent(key, k -> CompletableFuture.supplyAsync(
+                () -> readListing(source, endpoint, token, k), LIST_EXECUTOR)));
+    }
+
+    /**
+     * Waits for a listing until {@code deadlineMillis}. A read still running then counts as failed, and the failure
+     * is cached as any other is, so the next callers do not wait for the same read again. The read goes on and
+     * replaces that entry with what it gets.
+     */
+    private CachedList await(Source source, Pending pending, long deadlineMillis) {
+        try {
+            return pending.listing().get(Math.max(0, deadlineMillis - System.currentTimeMillis()), TimeUnit.MILLISECONDS);
+        } catch (TimeoutException e) {
+            logger.warn("Remote {} tools/list for {} not answered within {} ms", source.key(), source.account(),
+                    listTimeoutMillis);
+            String failure = "no answer within " + listTimeoutMillis + " ms";
+            if (pending.key() == null) {
+                return new CachedList(List.of(), 0, failure);
+            }
+            List<Map<String, Object>> kept = lastGood.get(pending.key());
+            long retryAt = System.currentTimeMillis() + failureCacheMillis;
+            CachedList timedOut = kept == null ? new CachedList(List.of(), retryAt, failure) : new CachedList(kept, retryAt, null);
+            // Not over a fresher entry the read itself has stored in the meantime.
+            return cache.compute(pending.key(), (k, current) ->
+                    current != null && current.expiresAtMillis() > System.currentTimeMillis() ? current : timedOut);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return new CachedList(List.of(), 0, "interrupted");
+        } catch (java.util.concurrent.ExecutionException e) {
+            return new CachedList(List.of(), 0, describe(e.getCause()));
+        }
+    }
+
+    /** One tools/list read, run on {@link #LIST_EXECUTOR}; stores what it gets in the cache. */
+    private CachedList readListing(Source source, String endpoint, String token, String key) {
         // Each expiry counts from when the answer or the failure came back, not from when the request started:
         // a failure slower than failureCacheMillis would otherwise be stored already expired, and every lookup
         // would call the failing endpoint again.
         try {
-            Map<String, Object> result = rpc(listRestTemplate, endpoint, source.basicToken().get(), "tools/list", Map.of());
+            Map<String, Object> result = rpc(listRestTemplate, endpoint, token, "tools/list", Map.of());
             List<Map<String, Object>> offered = filterAndPrefix(source, result.get("tools"));
             CachedList fresh = new CachedList(offered, System.currentTimeMillis() + refreshSeconds * 1000, null);
-            cache.put(endpoint, fresh);
-            lastGood.put(endpoint, offered);
+            cache.put(key, fresh);
+            lastGood.put(key, offered);
             return fresh;
         } catch (Exception e) {
             // A failed refresh keeps the last list: a rate limit or a restart must not turn every tool into
             // "unknown tool". With no earlier list the failure is kept, so a call says why it cannot run.
-            List<Map<String, Object>> kept = lastGood.get(endpoint);
-            logger.warn("Remote {} tools/list failed: {}{}", source.key(), describe(e),
+            List<Map<String, Object>> kept = lastGood.get(key);
+            logger.warn("Remote {} tools/list for {} failed: {}{}", source.key(), source.account(), describe(e),
                     kept == null ? "" : "; serving the last list");
             long retryAt = System.currentTimeMillis() + failureCacheMillis;
             CachedList listing = kept == null
                     ? new CachedList(List.of(), retryAt, describe(e))
                     : new CachedList(kept, retryAt, null);
-            cache.put(endpoint, listing);
+            cache.put(key, listing);
             return listing;
+        } finally {
+            inFlight.remove(key);
+        }
+    }
+
+    /** Endpoint plus a SHA-256 of the credential: the credential itself is never kept as a key. */
+    static String cacheKey(String endpoint, String basicToken) {
+        try {
+            byte[] digest = java.security.MessageDigest.getInstance("SHA-256")
+                    .digest(String.valueOf(basicToken).getBytes(StandardCharsets.UTF_8));
+            return endpoint + "#" + java.util.HexFormat.of().formatHex(digest, 0, 16);
+        } catch (java.security.NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 is not available", e);
         }
     }
 
@@ -410,7 +518,7 @@ public class RemoteVoicebotTools {
                 logUsage(source, remoteName, httpStatus(result), Boolean.TRUE.equals(result.get("isError")), started);
                 return result;
             } catch (Exception e) {
-                logger.warn("Remote {} tool {} failed: {}", source.key(), remoteName, describe(e));
+                logger.warn("Remote {} tool {} for {} failed: {}", source.key(), remoteName, source.account(), describe(e));
                 logUsage(source, remoteName, e instanceof HttpStatusCodeException status
                         ? String.valueOf(status.getStatusCode().value()) : "failed", true, started);
                 return Map.of(
@@ -507,7 +615,7 @@ public class RemoteVoicebotTools {
             throw new IllegalStateException("empty answer");
         }
         if (body.get("error") instanceof Map<?, ?> error) {
-            throw new IllegalStateException(String.valueOf(error.get("message")));
+            throw new RpcError(error.get("code"));
         }
         if (!(body.get("result") instanceof Map<?, ?> result)) {
             throw new IllegalStateException("answer has no result");
@@ -515,13 +623,38 @@ public class RemoteVoicebotTools {
         return (Map<String, Object>) result;
     }
 
-    /** Status code or exception type only: never a URL, header or upstream body. */
-    private static String describe(Exception e) {
+    /** A JSON-RPC error answer from an endpoint. Only its code is kept: the message is upstream text. */
+    static final class RpcError extends RuntimeException {
+        RpcError(Object code) {
+            super("JSON-RPC error " + (code instanceof Number number ? number.intValue() : "without a code"));
+        }
+    }
+
+    /**
+     * What went wrong, for the log and the caller: an HTTP status, a JSON-RPC error code, one of this class's own
+     * messages, or the kind of I/O failure. Never a URL, header or upstream body.
+     */
+    static String describe(Throwable e) {
         if (e instanceof HttpStatusCodeException status) {
             return "HTTP " + status.getStatusCode().value();
         }
-        if (e instanceof IllegalStateException || e instanceof IllegalArgumentException) {
+        if (e instanceof RpcError || e instanceof IllegalStateException || e instanceof IllegalArgumentException) {
             return e.getMessage();
+        }
+        // RestTemplate wraps every I/O failure in ResourceAccessException: name the cause instead.
+        for (Throwable cause = e; cause != null; cause = cause.getCause()) {
+            String name = cause.getClass().getSimpleName();
+            if (name.equals("ConnectionRequestTimeoutException") || name.equals("DeadlineTimeoutException")) {
+                return "no free upstream connection in time";
+            }
+            if (name.equals("ConnectTimeoutException")) return "connect timeout";
+            if (cause instanceof java.net.SocketTimeoutException) return "read timeout";
+            if (cause instanceof java.net.UnknownHostException) return "DNS lookup failed";
+            if (cause instanceof javax.net.ssl.SSLException) return "TLS failure";
+            if (cause instanceof java.net.ConnectException || name.equals("HttpHostConnectException")) {
+                return "connection refused";
+            }
+            if (cause.getCause() == null) return name;
         }
         return e.getClass().getSimpleName();
     }

@@ -35,8 +35,9 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
- * CV-3871: VOICEBOT_LEGACY_TOOLS unset = federated (the endpoints' tools, the built-in tools they replace hidden);
- * set = the built-in tools only. Built-in tools no endpoint replaces, and other products' tools, are offered either way.
+ * CV-3871: VOICEBOT_LEGACY_TOOLS=false = federated (the endpoints' tools, each built-in tool whose replacement is
+ * offered hidden); true, the default = the built-in tools only. Built-in tools no endpoint replaces, and other
+ * products' tools, are offered either way.
  */
 class FederationFlagTest {
 
@@ -62,36 +63,48 @@ class FederationFlagTest {
         ReflectionTestUtils.setField(config, "voiceBotGuideTools", mock(VoiceBotGuideTools.class));
         ReflectionTestUtils.setField(config, "aiAssistService", mock(AiAssistService.class));
         remote = mock(RemoteVoicebotTools.class);
-        when(remote.listTools()).thenReturn(List.of(
-                Map.of("name", "exotel_voicebot_list_voicebots", "description", "Lists voicebots", "inputSchema", Map.of("type", "object")),
-                Map.of("name", "exotel_voicebot_list_tables", "description", "Lists tables", "inputSchema", Map.of("type", "object"))));
         when(remote.callTool(eq("exotel_voicebot_list_voicebots"), anyMap())).thenReturn(
                 Map.of("content", List.of(Map.of("type", "text", "text", "[]")), "isError", false));
-        when(remote.serves(any())).thenReturn(true);
+        when(remote.callTool(eq("exotel_voicebot_list_tables"), anyMap())).thenReturn(
+                Map.of("content", List.of(Map.of("type", "text", "text", "[]")), "isError", false));
         when(remote.prefix()).thenReturn("exotel_voicebot_");
-        when(remote.namesFrom("tools-server")).thenReturn(Set.of("exotel_voicebot_list_tables"));
+        // The per-call checks and the tools/list snapshot all answer from the same stand-in endpoints.
         when(remote.snapshot()).thenAnswer(invocation -> listing());
+        when(remote.listTools()).thenAnswer(invocation -> listing().tools());
+        when(remote.serves(any())).thenAnswer(invocation -> listing().serves(invocation.getArgument(0)));
+        when(remote.namesFrom(any())).thenAnswer(invocation -> listing().namesFrom(invocation.getArgument(0)));
         ReflectionTestUtils.setField(config, "remoteVoicebotTools", remote);
+        ReflectionTestUtils.setField(config, "legacyVoicebotTools", false);
     }
 
     private boolean voicebotServes = true;
     private boolean toolsServerServes = true;
+    /** Endpoint tools (with the prefix) the stand-in endpoints leave out, as a deny list or an older build would. */
+    private final Set<String> withheld = new java.util.HashSet<>();
 
-    /** Which endpoints offer this caller tools, for both the per-tool check and the tools/list snapshot. */
+    /** Which endpoints offer this caller tools. */
     private void endpoints(boolean voicebot, boolean toolsServer) {
         voicebotServes = voicebot;
         toolsServerServes = toolsServer;
-        when(remote.serves("voicebot")).thenReturn(voicebot);
-        when(remote.serves("tools-server")).thenReturn(toolsServer);
+    }
+
+    /** Every replacement tool of one source, with the prefix: what a current service build lists. */
+    private static Set<String> endpointNames(String source) {
+        return FederatedToolNames.REPLACEMENTS.entrySet().stream()
+                .filter(e -> FederatedToolNames.source(e.getKey()).equals(source))
+                .map(e -> "exotel_voicebot_" + e.getValue()).collect(Collectors.toCollection(TreeSet::new));
+    }
+
+    private List<Map<String, Object>> tools(String source, boolean serves) {
+        if (!serves) return List.of();
+        return endpointNames(source).stream().filter(n -> !withheld.contains(n))
+                .map(n -> Map.<String, Object>of("name", n, "description", "d", "inputSchema", Map.of("type", "object")))
+                .toList();
     }
 
     private RemoteVoicebotTools.Listing listing() {
-        Map<String, Object> listVoicebots = Map.of("name", "exotel_voicebot_list_voicebots", "description", "Lists voicebots",
-                "inputSchema", Map.of("type", "object"));
-        Map<String, Object> listTables = Map.of("name", "exotel_voicebot_list_tables", "description", "Lists tables",
-                "inputSchema", Map.of("type", "object"));
-        List<Map<String, Object>> voicebot = voicebotServes ? List.of(listVoicebots) : List.of();
-        List<Map<String, Object>> toolsServer = toolsServerServes ? List.of(listTables) : List.of();
+        List<Map<String, Object>> voicebot = tools("voicebot", voicebotServes);
+        List<Map<String, Object>> toolsServer = tools("tools-server", toolsServerServes);
         Map<String, List<Map<String, Object>>> bySource = new java.util.LinkedHashMap<>();
         bySource.put("voicebot", voicebot);
         bySource.put("tools-server", toolsServer);
@@ -142,9 +155,55 @@ class FederationFlagTest {
 
     @Test
     void theToolserverToolsetTakesTheToolsServerEndpointTools() {
-        assertEquals(Set.of("exotel_voicebot_list_tables"), endpointTools(listedWith("toolserver")));
-        assertEquals(Set.of("exotel_voicebot_list_voicebots"), endpointTools(listedWith("voicebot")));
+        assertEquals(endpointNames("tools-server"), endpointTools(listedWith("toolserver")));
+        assertEquals(endpointNames("voicebot"), endpointTools(listedWith("voicebot")));
         assertEquals(Set.of(), endpointTools(listedWith("cqa")));
+    }
+
+    @Test
+    void aBuiltInStaysWhenItsOwnReplacementIsNotOffered() {
+        // A deny-listed or read-only-filtered replacement, or a service build without it: the endpoint still lists
+        // other tools, but this one built-in must stay, and nothing may send the caller to a tool it cannot call.
+        withheld.add("exotel_voicebot_get_voicebot_config");
+        withheld.add("exotel_voicebot_list_tables");
+
+        Set<String> tools = listed();
+        assertTrue(tools.contains("exotel_voicebot_get_details"), "its replacement is not offered");
+        assertTrue(tools.contains("exotel_tools_server_table_list"), "its replacement is not offered");
+        assertFalse(tools.contains("exotel_voicebot_list_all"), "its replacement is offered");
+        assertFalse(tools.contains("exotel_tools_server_table_get"), "its replacement is offered");
+
+        String builtIn = String.valueOf(call("exotel_voicebot_get_details"));
+        assertFalse(builtIn.contains("instead") || builtIn.contains("switched off"), "the built-in runs, no redirect: " + builtIn);
+        assertTrue(text(call("exotel_voicebot_list_all")).contains("Call exotel_voicebot_list_voicebots instead"));
+
+        String page = "Use exotel_voicebot_get_details, then exotel_voicebot_list_all.";
+        when(((VoiceBotGuideTools) ReflectionTestUtils.getField(config, "voiceBotGuideTools")).guide(any())).thenReturn(page);
+        assertTrue(text(call("exotel_voicebot_guide")).endsWith("Use exotel_voicebot_get_details, then exotel_voicebot_list_voicebots."),
+                "only a name whose replacement is offered is rewritten");
+    }
+
+    @Test
+    void theDefaultIsTheBuiltInTools() {
+        StreamableHttpConfig fresh = new StreamableHttpConfig();
+        assertEquals(true, ReflectionTestUtils.getField(fresh, "legacyVoicebotTools"),
+                "a deploy that sets nothing keeps the built-in tools until VOICEBOT_LEGACY_TOOLS=false");
+    }
+
+    @Test
+    void anEmptyVoicebotUrlLeavesTheToolsServerEndpointUsable() {
+        // VOICEBOT_BASE_URL empty, TOOLS_SERVER_BASE_URL set: the voicebot endpoint is off, the Tools Server's is on.
+        ReflectionTestUtils.setField(config, "voicebotBaseUrl", "");
+        endpoints(false, true);
+
+        Set<String> tools = listed();
+        assertTrue(tools.contains("exotel_voicebot_list_tables"), "the Tools Server endpoint's tools are listed");
+        assertFalse(tools.contains("exotel_tools_server_table_list"), "and replace their built-ins");
+        Map<String, Object> result = call("exotel_voicebot_list_tables");
+        assertEquals(false, result.get("isError"), "an endpoint tool is not switched off by its prefix: " + text(result));
+        verify(remote).callTool(eq("exotel_voicebot_list_tables"), anyMap());
+        assertTrue(text(call("exotel_voicebot_bot_create")).contains("is switched off on this server"),
+                "the voicebot built-ins are off");
     }
 
     @Test
@@ -261,7 +320,9 @@ class FederationFlagTest {
     }
 
     private static Set<String> endpointTools(Set<String> tools) {
-        return intersection(tools, Set.of("exotel_voicebot_list_voicebots", "exotel_voicebot_list_tables"));
+        Set<String> all = new TreeSet<>(endpointNames("voicebot"));
+        all.addAll(endpointNames("tools-server"));
+        return intersection(tools, all);
     }
 
     @SuppressWarnings("unchecked")

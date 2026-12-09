@@ -44,6 +44,24 @@ class RemoteVoicebotToolsTest {
     private final AtomicInteger listDelayMillis = new AtomicInteger(0);
     /** How long the stand-in waits before it answers a tools/call. */
     private final AtomicInteger callDelayMillis = new AtomicInteger(0);
+    /** An Authorization header the stand-in answers tools/list with 401. */
+    private final java.util.concurrent.atomic.AtomicReference<String> rejectedAuth = new java.util.concurrent.atomic.AtomicReference<>();
+    /** A JSON-RPC error body the stand-in answers tools/list with, instead of the tools. */
+    private final java.util.concurrent.atomic.AtomicReference<String> listRpcError = new java.util.concurrent.atomic.AtomicReference<>();
+
+    private static final String OTHER_HEADER =
+            "{\"voicebot_api_key\":\"key2\",\"voicebot_api_token\":\"tok2\",\"voicebot_account_id\":\"acme\"}";
+
+    /** Makes the next lookups run as the caller with this credential header. */
+    private static void asCaller(String header) {
+        MockHttpServletRequest request = new MockHttpServletRequest();
+        request.setAttribute(AuthCredentials.REQUEST_ATTRIBUTE, AuthCredentials.parse(header));
+        RequestContextHolder.setRequestAttributes(new ServletRequestAttributes(request));
+    }
+
+    private static String basic(String key, String token) {
+        return "Basic " + Base64.getEncoder().encodeToString((key + ":" + token).getBytes(StandardCharsets.UTF_8));
+    }
     private HttpServer server;
     private RemoteVoicebotTools remote;
     /** The Tools Server source is off (empty base URL) unless a test sets this on {@code remote}. */
@@ -66,6 +84,13 @@ class RemoteVoicebotToolsTest {
                 }
                 status = listStatus.get();
                 answer = TOOLS;
+                String auth = exchange.getRequestHeaders().getFirst("Authorization");
+                if (rejectedAuth.get() != null && rejectedAuth.get().equals(auth)) {
+                    status = 401;
+                }
+                if (listRpcError.get() != null) {
+                    answer = listRpcError.get();
+                }
             } else {
                 try {
                     Thread.sleep(callDelayMillis.get());
@@ -327,6 +352,128 @@ class RemoteVoicebotToolsTest {
         RemoteVoicebotTools.Listing again = remote.snapshot();
         assertEquals(Set.of(), again.servedSources());
         assertEquals(2, paths.size(), "no further request while the failures are remembered");
+    }
+
+    @Test
+    void aCallerWaitsAtMostTheListTimeoutWhateverTheClientDoes() {
+        // The HTTP client keeps its 5 s timeouts; the caller's wait is cut at the list timeout. This is what bounds
+        // a connect that hangs or a pool that is full, not only a slow answer.
+        remote.listTimeoutMillis = 300;
+        listDelayMillis.set(1_500);
+
+        long start = System.currentTimeMillis();
+        assertFalse(remote.serves("voicebot"));
+        long took = System.currentTimeMillis() - start;
+        assertTrue(took < 1_200, "the wait ends at the list timeout plus the margin: " + took + " ms");
+
+        // The next caller does not wait for the same read again: the timed-out wait is remembered as a failure.
+        start = System.currentTimeMillis();
+        assertFalse(remote.serves("voicebot"));
+        assertTrue(System.currentTimeMillis() - start < 200, "no second wait");
+
+        // The read goes on in the background and caches its answer for the next caller.
+        long until = System.currentTimeMillis() + 5_000;
+        while (!remote.serves("voicebot") && System.currentTimeMillis() < until) {
+            sleep(100);
+        }
+        assertTrue(remote.serves("voicebot"), "the background read's answer is used");
+        assertEquals(1, paths.size(), "one request in all: " + paths);
+    }
+
+    @Test
+    void concurrentCallersShareOneRead() throws Exception {
+        listDelayMillis.set(500);
+        var pool = java.util.concurrent.Executors.newFixedThreadPool(10);
+        try {
+            List<java.util.concurrent.Future<Boolean>> results = new java.util.ArrayList<>();
+            for (int i = 0; i < 10; i++) {
+                results.add(pool.submit(() -> {
+                    asCaller(HEADER);
+                    try {
+                        return remote.serves("voicebot");
+                    } finally {
+                        RequestContextHolder.resetRequestAttributes();
+                    }
+                }));
+            }
+            for (var result : results) {
+                assertTrue(result.get());
+            }
+        } finally {
+            pool.shutdownNow();
+        }
+        assertEquals(1, paths.size(), "ten callers with the same key, one tools/list: " + paths);
+    }
+
+    @Test
+    void theTwoSourcesAreReadAtTheSameTime() {
+        remote.toolsServerDefaultBaseUrl = toolsServerBaseUrl;
+        remote.listTimeoutMillis = 3_000;
+        remote.init();
+        listDelayMillis.set(1_000);
+
+        long start = System.currentTimeMillis();
+        RemoteVoicebotTools.Listing listing = remote.snapshot();
+        long took = System.currentTimeMillis() - start;
+
+        assertEquals(Set.of("voicebot", "tools-server"), listing.servedSources());
+        assertTrue(took < 1_800, "one delay, not one per source: " + took + " ms");
+    }
+
+    @Test
+    void theListIsCachedPerCredential() {
+        // Two callers of one account with different keys each get their own read, and a key the endpoint rejects
+        // does not take the list away from a valid key of the same account.
+        rejectedAuth.set(basic("key2", "tok2"));
+
+        asCaller(OTHER_HEADER);
+        assertFalse(remote.serves("voicebot"), "the rejected key gets nothing");
+        asCaller(HEADER);
+        assertTrue(remote.serves("voicebot"), "the valid key is not served the other key's cached failure");
+        assertEquals(2, paths.size());
+
+        asCaller(OTHER_HEADER);
+        assertFalse(remote.serves("voicebot"), "nor is the rejected key served the valid key's list");
+        assertEquals(2, paths.size(), "both answers are cached");
+    }
+
+    @Test
+    void aJsonRpcErrorIsReportedByItsCodeOnly() {
+        listRpcError.set("{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":-32601,\"message\":\"upstream detail text\"}}");
+
+        Map<String, Object> result = remote.callTool("exotel_voicebot_list_voicebots", Map.of());
+
+        assertTrue(result.toString().contains("JSON-RPC error -32601"), result.toString());
+        assertFalse(result.toString().contains("upstream detail text"), "no upstream text: " + result);
+    }
+
+    @Test
+    void ioFailuresAreNamedByKind() {
+        var wrap = (java.util.function.Function<Exception, Exception>) cause ->
+                new org.springframework.web.client.ResourceAccessException("I/O error on POST", new java.io.IOException(cause));
+        assertEquals("read timeout", RemoteVoicebotTools.describe(wrap.apply(new java.net.SocketTimeoutException("Read timed out"))));
+        assertEquals("connect timeout", RemoteVoicebotTools.describe(wrap.apply(new org.apache.hc.client5.http.ConnectTimeoutException("x"))));
+        assertEquals("DNS lookup failed", RemoteVoicebotTools.describe(wrap.apply(new java.net.UnknownHostException("x"))));
+        assertEquals("TLS failure", RemoteVoicebotTools.describe(wrap.apply(new javax.net.ssl.SSLHandshakeException("x"))));
+        assertEquals("connection refused", RemoteVoicebotTools.describe(wrap.apply(new java.net.ConnectException("x"))));
+        assertEquals("HTTP 503", RemoteVoicebotTools.describe(
+                new org.springframework.web.client.HttpServerErrorException(org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE)));
+    }
+
+    @Test
+    void theCacheKeyHoldsAHashNotTheCredential() {
+        String key = RemoteVoicebotTools.cacheKey("https://e/mcp", "a2V5MTp0b2sx");
+        assertTrue(key.startsWith("https://e/mcp#"));
+        assertFalse(key.contains("a2V5MTp0b2sx"));
+        assertNotEquals(key, RemoteVoicebotTools.cacheKey("https://e/mcp", "a2V5Mjp0b2sy"));
+    }
+
+    private static void sleep(long millis) {
+        try {
+            Thread.sleep(millis);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
     }
 
     @Test
