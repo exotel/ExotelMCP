@@ -182,7 +182,7 @@ echo -n "your_api_key:your_api_secret" | base64
 
 > **Note**: VoiceBot credentials are only required if you plan to use the VoiceBot tools. The VoiceBot management API (list/create/delete bots) uses `voicebot_*` credentials, while placing actual calls uses `calls_*` credentials.
 
-> **Base URLs**: leave `voicebot_base_url`, `tools_server_base_url` and `te_base_url` out. The server uses the bases its operator configured (`VOICEBOT_BASE_URL`, `TOOLS_SERVER_BASE_URL`, `TE_BASE_URL`), and accepts a caller value only when it equals one of them; any other value is refused with 400 and blocks every tool in the session. All three default to the production India stamps; an operator running a non-prod server sets all three to the same environment (`TE_BASE_URL` empty switches the Tools Extension tools off).
+> **Base URLs**: leave `voicebot_base_url` and `tools_server_base_url` out. The server uses the bases its operator configured (`VOICEBOT_BASE_URL`, `TOOLS_SERVER_BASE_URL`), and accepts a caller value only when it equals one of them; any other value is refused with 400 and blocks every tool in the session. Both default to the production India stamps; an operator running a non-prod server sets both to the same environment.
 
 #### **AI Assist Credentials:**
 
@@ -553,7 +553,75 @@ For how-tos, rules and use-case playbooks, ask the agent to call `exotel_voicebo
 | A number or boolean sent for a `String` parameter is converted instead of failing (all tools) | None |
 | `initialize` returns short server `instructions`; `resources/list` grows from 19 to 44 entries (25 guide pages) | None |
 | `exotel_tools_server_corpus_documents_update` removes documents only with `confirm=true`; without it the result is a preview | Show the preview, then call again with `confirm=true` |
-| New Tools Extension tools (`exotel_voicebot_te_*`) use `TE_BASE_URL` (default `https://voicebot-te.in.exotel.com/voicebot`); a caller may send `te_base_url` only when it equals a configured base, or every request is refused with 400 | Operators of a non-prod server: set `TE_BASE_URL` with `VOICEBOT_BASE_URL`. Callers: leave `te_base_url` out |
+
+#### Tools served by the VoiceBot and Tools Server endpoints
+
+The voicebot application and the Tools Server each serve their own MCP endpoint. With `VOICEBOT_LEGACY_TOOLS=false`, when an account's endpoint answers, this server offers that endpoint's tools, named `exotel_voicebot_<tool>`, and hides a built-in tool only when the endpoint offers that tool's own replacement. An account whose endpoint does not answer, or does not offer a replacement, keeps the built-in tool, so both sets of names can be in use on one server.
+
+- **Operators:** `VOICEBOT_LEGACY_TOOLS` is `true` by default: the built-in tools for every account, and no endpoint is called. Set it to `false` on a deployment whose services serve their endpoints. `REMOTE_VOICEBOT_DENY_TOOLS` and `REMOTE_TOOLS_SERVER_DENY_TOOLS` take single endpoint tools out; the built-in tool they replace then comes back.
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `VOICEBOT_LEGACY_TOOLS` | `true` | `false` uses the services' endpoints |
+| `REMOTE_VOICEBOT_DENY_TOOLS`, `REMOTE_TOOLS_SERVER_DENY_TOOLS` | empty | Endpoint tools to leave out |
+| `REMOTE_VOICEBOT_READ_ONLY` | `false` | `true` offers only the endpoint tools marked read-only, plus `REMOTE_VOICEBOT_ALLOW_TOOLS` / `REMOTE_TOOLS_SERVER_ALLOW_TOOLS` |
+| `REMOTE_VOICEBOT_PREFIX` | `exotel_voicebot_` | Prefix of every endpoint tool |
+| `REMOTE_VOICEBOT_REFRESH_SECONDS` | `60` | How long an endpoint's tool list is cached, per endpoint and credential; a failure is cached for 15 s |
+| `REMOTE_LIST_TIMEOUT_MILLIS` | `5000` | Connect, pool wait and read limit for an endpoint's tool list; a caller waits at most this plus 0.5 s |
+| `REMOTE_MAX_CONNECTIONS_PER_HOST`, `REMOTE_MAX_CONNECTIONS` | `50`, `100` | Upstream connection pool |
+
+- **A call to a hidden built-in tool** returns an error that names the tool to call instead.
+- **Guide pages and tool descriptions** show each caller the names of the tools it has. A tool's parameters can differ from a guide's examples: read the tool's input schema.
+- **Built-in for every account:** `exotel_voicebot_place_call`, `exotel_voicebot_call_status`, `exotel_voicebot_list_phone_numbers`, `exotel_voicebot_guide` and `exotel_tools_server_tenant_create`.
+- **Limits and write switches** are the services' own: each endpoint rate-limits an account's calls and writes, and decides which write tools a stamp offers. A tool that changes live calls acts only with `confirm: true`; without it the result is a preview.
+- `?toolsets=toolserver` includes the Tools Server endpoint's tools.
+
+| Built-in tool | Endpoint tool that replaces it |
+|---|---|
+| `exotel_voicebot_list_all` | `exotel_voicebot_list_voicebots` |
+| `exotel_voicebot_get_details` | `exotel_voicebot_get_voicebot_config` |
+| `exotel_voicebot_create` | `exotel_voicebot_start_bot_generation` |
+| `exotel_voicebot_creation_status` | `exotel_voicebot_get_bot_generation_job` |
+| `exotel_voicebot_bot_create` | `exotel_voicebot_create_voicebot` |
+| `exotel_voicebot_update_config` | `exotel_voicebot_create_voicebot_version` |
+| `exotel_voicebot_delete` | `exotel_voicebot_delete_voicebot` |
+| `exotel_voicebot_bot_versions_list` | `exotel_voicebot_list_voicebot_versions` |
+| `exotel_voicebot_bot_version_promote` | `exotel_voicebot_update_voicebot_version` |
+| `exotel_voicebot_bot_traffic_set` | `exotel_voicebot_set_voicebot_traffic` |
+| `exotel_voicebot_assistant_create` | `exotel_voicebot_create_assistant` |
+| `exotel_voicebot_assistant_get_config` | `exotel_voicebot_get_assistant` |
+| `exotel_voicebot_persona_create` | `exotel_voicebot_create_persona` |
+| `exotel_voicebot_persona_list` | `exotel_voicebot_list_personas` |
+| `exotel_voicebot_persona_update` | `exotel_voicebot_update_persona` |
+| `exotel_voicebot_catalog_llm_models` | `exotel_voicebot_list_usable_llm_models` |
+| `exotel_voicebot_catalog_asr_models` | `exotel_voicebot_list_usable_asr_models` |
+| `exotel_voicebot_catalog_vad_configs` | `exotel_voicebot_list_vad_configs` |
+| `exotel_voicebot_tts_list_providers` | `exotel_voicebot_list_voice_providers` |
+| `exotel_voicebot_tts_list_voices` | `exotel_voicebot_list_voices` |
+| `exotel_voicebot_conversations_list` | `exotel_voicebot_list_conversations` |
+| `exotel_tools_server_tool_list` | `exotel_voicebot_list_tools` |
+| `exotel_tools_server_tool_get` | `exotel_voicebot_get_tool` |
+| `exotel_tools_server_tool_create` | `exotel_voicebot_create_tool` |
+| `exotel_tools_server_tool_update` | `exotel_voicebot_update_tool` |
+| `exotel_tools_server_tool_version_list` | `exotel_voicebot_list_tool_versions` |
+| `exotel_tools_server_tool_version_get` | `exotel_voicebot_get_tool_version` |
+| `exotel_tools_server_tool_version_create` | `exotel_voicebot_create_tool_version` |
+| `exotel_tools_server_tool_version_test` | `exotel_voicebot_test_tool_version` |
+| `exotel_tools_server_table_list` | `exotel_voicebot_list_tables` |
+| `exotel_tools_server_table_get` | `exotel_voicebot_get_table` |
+| `exotel_tools_server_table_create` | `exotel_voicebot_create_table` |
+| `exotel_tools_server_table_update` | `exotel_voicebot_update_table` |
+| `exotel_tools_server_table_delete` | `exotel_voicebot_delete_table` |
+| `exotel_tools_server_table_row_list` | `exotel_voicebot_list_table_rows` |
+| `exotel_tools_server_table_row_get` | `exotel_voicebot_get_table_row` |
+| `exotel_tools_server_table_row_create` | `exotel_voicebot_create_table_row` |
+| `exotel_tools_server_table_row_update` | `exotel_voicebot_update_table_row` |
+| `exotel_tools_server_table_row_delete` | `exotel_voicebot_delete_table_row` |
+| `exotel_tools_server_corpus_list` | `exotel_voicebot_list_knowledge_corpora` |
+| `exotel_tools_server_corpus_get` | `exotel_voicebot_get_knowledge_corpus` |
+| `exotel_tools_server_corpus_create` | `exotel_voicebot_create_knowledge_corpus` |
+| `exotel_tools_server_corpus_documents_update` | `exotel_voicebot_update_knowledge_corpus_documents` |
+| `exotel_tools_server_corpus_delete` | `exotel_voicebot_delete_knowledge_corpus` |
 
 #### List VoiceBots
 List all VoiceBots on your account with pagination and status filtering.

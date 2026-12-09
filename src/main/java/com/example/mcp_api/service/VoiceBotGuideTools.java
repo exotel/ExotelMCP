@@ -17,7 +17,7 @@ public class VoiceBotGuideTools {
 
     @Tool(name = "exotel_voicebot_guide",
           description = "Read-only guide for building and running Exotel voicebots with these tools: how objects connect, "
-              + "every bot/assistant/voice/webhook field, tools-server and Tools Extension, step-by-step recipes, use-case "
+              + "every bot/assistant/voice/webhook field, the Tools Server, step-by-step recipes, use-case "
               + "playbooks (FAQ, status lookup, number capture, outbound, booking, multilingual, agent transfer, low latency), "
               + "known problems and errors. Call it with topic \"start\" before your first change. An empty topic returns the index.")
     public String guide(
