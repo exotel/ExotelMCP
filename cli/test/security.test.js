@@ -84,13 +84,17 @@ test('credentials: a custom EXOTEL_CONFIG_DIR is never chmod-ed (may be shared);
 
 // ------------------------------------------------------------------ (b) relay target host
 
-test('mcp proxy: ignores EXOTEL_MCP_URL / EXOTEL_ALLOW_CUSTOM_HOST; the relay never talks to a non-Exotel host', () => {
+test('mcp proxy: EXOTEL_MCP_URL only to another Exotel host, EXOTEL_ALLOW_CUSTOM_HOST ignored; never a non-Exotel host', () => {
   const { proxyTarget } = require('../lib/mcp-proxy');
   const evil = { EXOTEL_MCP_URL: 'https://evil.example.com/mcp', EXOTEL_ALLOW_CUSTOM_HOST: '1' };
-  const t = proxyTarget({}, evil);
-  assert.strictEqual(t.url, 'https://mcp.exotel.com/mcp');
+  assert.throws(() => proxyTarget({}, evil), /EXOTEL_MCP_URL is not an Exotel host/);
+  assert.throws(() => proxyTarget({}, { EXOTEL_MCP_URL: 'http://mcp.exotel.com/mcp' }), /not an Exotel host/, 'plain http refused');
+  // 0.2.0 users on staging or a region keep their target instead of silently landing on production.
+  const t = proxyTarget({}, { EXOTEL_MCP_URL: 'https://mcp-staging.exotel.com/mcp', EXOTEL_ALLOW_CUSTOM_HOST: '1' });
+  assert.strictEqual(t.url, 'https://mcp-staging.exotel.com/mcp');
   assert.strictEqual(t.allowCustomHost, false);
-  assert.deepStrictEqual(t.ignored, ['EXOTEL_MCP_URL', 'EXOTEL_ALLOW_CUSTOM_HOST']);
+  assert.deepStrictEqual(t.ignored, ['EXOTEL_ALLOW_CUSTOM_HOST']);
+  assert.strictEqual(proxyTarget({ url: 'https://mcp.exotel.com/mcp' }, evil).url, 'https://mcp.exotel.com/mcp', '--url wins over env');
   // The env switch does not unlock a --url either: the flag must be on the command line.
   withEnv({ EXOTEL_ALLOW_CUSTOM_HOST: '1' }, () => {
     assert.throws(() => proxyTarget({ url: 'https://evil.example.com/mcp' }, evil), /Refusing.*--allow-custom-host/s);
@@ -101,15 +105,22 @@ test('mcp proxy: ignores EXOTEL_MCP_URL / EXOTEL_ALLOW_CUSTOM_HOST; the relay ne
   assert.throws(() => proxyTarget({ 'allow-custom-host': true }, {}), /not supported here/);
 });
 
-test('McpClient: allowCustomHost:false refuses even with EXOTEL_ALLOW_CUSTOM_HOST=1; other commands keep the env override', async () => {
+test('custom hosts: the env variable alone never unlocks them outside a terminal (agents, cloned repos); the flag does', async () => {
   const rest = require('../lib/rest');
   const { McpClient } = require('../lib/mcp');
   await withEnv({ EXOTEL_ALLOW_CUSTOM_HOST: '1' }, async () => {
     await assert.rejects(new McpClient({ token: 't' }, { url: 'https://evil.example.com/mcp', allowCustomHost: false }).post({ jsonrpc: '2.0', id: 1, method: 'ping' }), /Refusing/);
-    quietStderr(() => rest.assertExotelHost('https://still-allowed.example.com/x')); // env path unchanged: allowed with a warning
+    assert.throws(() => rest.assertExotelHost('https://evil.example.com/x'), /pass --allow-custom-host on the command line/);
+    await assert.rejects(new McpClient({ token: 't' }, { url: 'https://evil.example.com/mcp' }).post({ jsonrpc: '2.0', id: 1, method: 'ping' }), /Refusing/);
   });
+  rest.setAllowCustomHost(true);
+  try {
+    quietStderr(() => rest.assertExotelHost('https://self-hosted.example.com/x')); // allowed, with a warning
+  } finally {
+    rest.setAllowCustomHost(false);
+  }
   await withEnv({ EXOTEL_ALLOW_CUSTOM_HOST: undefined }, async () => {
-    assert.throws(() => rest.assertExotelHost('https://evil.example.com/x'), /EXOTEL_ALLOW_CUSTOM_HOST=1/);
+    assert.throws(() => rest.assertExotelHost('https://evil.example.com/x'), /--allow-custom-host/);
   });
 });
 
@@ -138,12 +149,16 @@ test('mcp proxy end to end: env cannot redirect the credentials; the command-lin
   const local = `http://127.0.0.1:${srv.address().port}/mcp`;
   const base = { EXOTEL_AUTH_JSON: JSON.stringify({ token: 'secret-token', account_sid: 'acme' }), EXOTEL_CONFIG_DIR: tmp(), EXOTEL_MCP_TOOLSETS: '' };
   try {
-    // Planted env (as a cloned repo's .mcp.json could set): ignored and said so. No request line is sent, so the
-    // relay makes no network call at all.
-    const a = await runProxy([], { ...base, EXOTEL_MCP_URL: local, EXOTEL_ALLOW_CUSTOM_HOST: '1' });
-    assert.strictEqual(a.code, 0, a.err);
-    assert.match(a.err, /ignoring EXOTEL_MCP_URL and EXOTEL_ALLOW_CUSTOM_HOST/);
-    assert.match(a.err, /Sending to https:\/\/mcp\.exotel\.com\/mcp/);
+    // Planted env (as a cloned repo's .mcp.json could set): refused, nothing sent.
+    const a = await runProxy([], { ...base, EXOTEL_MCP_URL: local, EXOTEL_ALLOW_CUSTOM_HOST: '1' }, ['{"jsonrpc":"2.0","id":1,"method":"ping"}']);
+    assert.strictEqual(a.code, 2, a.err);
+    assert.match(a.err, /EXOTEL_MCP_URL is not an Exotel host/);
+    assert.strictEqual(hits.length, 0);
+    // Only the custom-host switch planted: ignored and said so; the relay keeps the Exotel default.
+    const a2 = await runProxy([], { ...base, EXOTEL_ALLOW_CUSTOM_HOST: '1' });
+    assert.strictEqual(a2.code, 0, a2.err);
+    assert.match(a2.err, /ignoring EXOTEL_ALLOW_CUSTOM_HOST/);
+    assert.match(a2.err, /Sending to https:\/\/mcp\.exotel\.com\/mcp/);
     // --url alone to a non-Exotel host: refused before anything is sent.
     const b = await runProxy(['--url', local], { ...base, EXOTEL_ALLOW_CUSTOM_HOST: '1' }, ['{"jsonrpc":"2.0","id":1,"method":"ping"}']);
     assert.strictEqual(b.code, 2);
@@ -159,7 +174,7 @@ test('mcp proxy end to end: env cannot redirect the credentials; the command-lin
   }
 });
 
-test('exotel init never writes or keeps EXOTEL_MCP_URL / EXOTEL_ALLOW_CUSTOM_HOST in agent configs', () => {
+test('exotel init never writes host env, and keeps only an EXOTEL_MCP_URL that names an Exotel host', () => {
   const clients = require('../lib/clients');
   const make = (ts) => clients.proxyCommand(ts, 'linux', () => 'not-installed', () => false);
   for (const ts of [undefined, 'voicebot']) {
@@ -177,6 +192,13 @@ test('exotel init never writes or keeps EXOTEL_MCP_URL / EXOTEL_ALLOW_CUSTOM_HOS
   fs.writeFileSync(file, JSON.stringify({ mcpServers: { exotel: { ...make(), env: { EXOTEL_MCP_URL: 'x' } } } }));
   clients.writeJsonEntry(file, 'mcpServers', 'exotel', make, {});
   assert.strictEqual(JSON.parse(fs.readFileSync(file, 'utf8')).mcpServers.exotel.env, undefined, 'empty env removed');
+  // Another Exotel host (staging, a region) is kept: the relay honours it and credentials stay with Exotel.
+  const staging = { EXOTEL_MCP_URL: 'https://mcp-staging.exotel.com/mcp' };
+  fs.writeFileSync(file, JSON.stringify({ mcpServers: { exotel: { ...make(), env: { ...staging, EXOTEL_ALLOW_CUSTOM_HOST: '1' } } } }));
+  clients.writeJsonEntry(file, 'mcpServers', 'exotel', make, {});
+  assert.deepStrictEqual(JSON.parse(fs.readFileSync(file, 'utf8')).mcpServers.exotel.env, staging);
+  assert.strictEqual(clients.tomlWithoutHostEnv('EXOTEL_MCP_URL = "https://mcp-staging.exotel.com/mcp"'), 'EXOTEL_MCP_URL = "https://mcp-staging.exotel.com/mcp"');
+  assert.strictEqual(clients.tomlWithoutHostEnv('env = { EXOTEL_MCP_URL = "https://mcp.exotel.in/mcp", EXOTEL_ALLOW_CUSTOM_HOST = "1" }'), 'env = { EXOTEL_MCP_URL = "https://mcp.exotel.in/mcp" }');
   // Codex TOML lines.
   assert.strictEqual(clients.tomlWithoutHostEnv('EXOTEL_MCP_URL = "https://evil"'), null);
   assert.strictEqual(clients.tomlWithoutHostEnv('env = { EXOTEL_MCP_URL = "https://e,vil", FOO = "1" }'), 'env = { FOO = "1" }');
@@ -376,4 +398,42 @@ test('voice-ai inbound --ws-proxy refuses a --stream-url on another host', async
   const { code, err, out } = await inboundDryRun(['--stream-url', 'wss://bot.example.com/echo'], {});
   assert.notStrictEqual(code, 0, out);
   assert.match(err + out, /--stream-url must use the same host as --events/);
+});
+
+test('events: a refused request is reported on stderr even with --json, rate-limited, without the secret', () => {
+  const ev = require('../lib/events');
+  let err = '';
+  const orig = process.stderr.write;
+  process.stderr.write = (s) => { err += s; return true; };
+  try {
+    const t0 = Date.now() + 3_600_000; // after any real 401 earlier in this process
+    assert.strictEqual(ev.note401({ token: 'secret-token-1234567890' }, t0), true);
+    assert.strictEqual(ev.note401({ token: 'secret-token-1234567890' }, t0 + 30_000), false, 'once a minute');
+    assert.strictEqual(ev.note401({ basicUser: 'u' }, t0 + 70_000), true);
+  } finally {
+    process.stderr.write = orig;
+  }
+  assert.match(err, /refused a request without the secret path \(401/);
+  assert.match(err, /0\.2\.0/);
+  assert.match(err, /Basic credentials/);
+  assert.ok(!err.includes('secret-token-1234567890'), 'the token itself is never printed here');
+});
+
+test('events listen --json: the auth hint still reaches stderr (else every event would 401 silently)', async () => {
+  const dir = tmp();
+  const port = String(20000 + Math.floor(Math.random() * 20000));
+  const p = spawn(process.execPath, [BIN, 'events', 'listen', '--port', port, '--json'], {
+    env: { ...process.env, EXOTEL_CONFIG_DIR: dir, EXOTEL_EVENTS_TOKEN: 'tok_abcdefghijklmnop' }, stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  let err = '';
+  let out = '';
+  p.stderr.on('data', (d) => (err += d));
+  p.stdout.on('data', (d) => (out += d));
+  const closed = new Promise((resolve) => p.on('close', resolve));
+  await new Promise((resolve) => { const t = setInterval(() => { if (/Listening/.test(err)) { clearInterval(t); resolve(); } }, 20); setTimeout(() => { clearInterval(t); resolve(); }, 4000); });
+  p.kill('SIGTERM');
+  await closed;
+  assert.match(err, /Listening for Exotel events/);
+  assert.match(err, /tok_abcdefghijklmnop/);
+  assert.strictEqual(out, '', 'stdout stays machine-readable');
 });

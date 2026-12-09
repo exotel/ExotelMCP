@@ -156,21 +156,25 @@ const sameCommand = (a, b) => JSON.stringify([a.command, a.args || []]) === JSON
  * refreshing an entry drops them so the config does not suggest otherwise.
  */
 const HOST_ENV = /^(EXOTEL_MCP_URL|EXOTEL_ALLOW_CUSTOM_HOST)$/;
-const hostEnvKey = (kv) => HOST_ENV.test(String(kv).split('=')[0].trim());
+const unquote = (v) => String(v).trim().replace(/^(['"])(.*)\1$/, '$2');
+/** An EXOTEL_MCP_URL naming an Exotel host (staging, a region) is kept: the relay honours it. Anything else goes. */
+const dropHostEnv = (k, v) => HOST_ENV.test(k) && !(k === 'EXOTEL_MCP_URL' && require('./rest').isExotelUrl(unquote(v)));
+const hostEnvKey = (kv) => { const s = String(kv); const i = s.indexOf('='); return dropHostEnv(s.slice(0, i < 0 ? s.length : i).trim(), i < 0 ? '' : s.slice(i + 1)); };
 function withoutHostEnv(entry) {
   if (!entry || !entry.env || typeof entry.env !== 'object' || Array.isArray(entry.env)) return entry;
-  const env = Object.fromEntries(Object.entries(entry.env).filter(([k]) => !HOST_ENV.test(k)));
+  const env = Object.fromEntries(Object.entries(entry.env).filter(([k, v]) => !dropHostEnv(k, v)));
   const out = { ...entry, env };
   if (!Object.keys(env).length) delete out.env;
   return out;
 }
-const hasHostEnv = (entry) => !!(entry && entry.env && typeof entry.env === 'object' && Object.keys(entry.env).some((k) => HOST_ENV.test(k)));
-/** Codex TOML: drop `EXOTEL_MCP_URL = …` lines and pairs inside an inline `env = { … }` table. */
+const hasHostEnv = (entry) => !!(entry && entry.env && typeof entry.env === 'object' && Object.entries(entry.env).some(([k, v]) => dropHostEnv(k, v)));
+/** Codex TOML: drop `EXOTEL_MCP_URL = …` (unless an Exotel host) / `EXOTEL_ALLOW_CUSTOM_HOST` lines and inline-table pairs. */
 function tomlWithoutHostEnv(line) {
-  if (/^\s*"?(EXOTEL_MCP_URL|EXOTEL_ALLOW_CUSTOM_HOST)"?\s*=/.test(line)) return null;
+  const whole = /^\s*"?(EXOTEL_MCP_URL|EXOTEL_ALLOW_CUSTOM_HOST)"?\s*=\s*(.*?)\s*$/.exec(line);
+  if (whole) return dropHostEnv(whole[1], whole[2]) ? null : line;
   if (!/^\s*env\s*=\s*\{.*\}\s*$/.test(line)) return line;
-  const pair = /\s*"?(?:EXOTEL_MCP_URL|EXOTEL_ALLOW_CUSTOM_HOST)"?\s*=\s*(?:'[^']*'|"(?:[^"\\]|\\.)*"|[^,}]*)\s*(,|(?=\}))/g;
-  return line.replace(pair, '').replace(/,\s*\}/, ' }');
+  const pair = /\s*"?(EXOTEL_MCP_URL|EXOTEL_ALLOW_CUSTOM_HOST)"?\s*=\s*('[^']*'|"(?:[^"\\]|\\.)*"|[^,}]*)\s*(,|(?=\}))/g;
+  return line.replace(pair, (m, k, v) => (dropHostEnv(k, v) ? '' : m)).replace(/,\s*\}/, ' }');
 }
 
 /**

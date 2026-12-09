@@ -142,18 +142,19 @@ Environment variables override the saved file. `EXOTEL_AUTH_JSON` passes the ful
 `EXOTEL_MCP_URL` decides where CLI commands (`exotel mcp tools|tool|call`, `doctor`) send MCP requests, **including
 your Exotel credentials** (they travel in the `Authorization` header). By default it is `https://mcp.exotel.com/mcp`.
 Credentials are only ever sent over HTTPS to `*.exotel.com` / `*.exotel.in`: any other URL is refused and nothing is
-sent. For a self-hosted or test MCP server you trust, also set `EXOTEL_ALLOW_CUSTOM_HOST=1`; the CLI then prints a
-warning on stderr naming the host that receives your credentials. Treat both variables like a password setting: do
-not set them from a script, README or agent you do not trust.
+sent. For a self-hosted or test MCP server you trust, pass `--allow-custom-host` on the command line; the CLI then
+prints a warning on stderr naming the host that receives your credentials. `EXOTEL_ALLOW_CUSTOM_HOST=1` does the same
+**only in an interactive terminal**: agents and scripts run without one, and an agent's settings or a cloned repo can
+set environment variables you never see, so there the flag is required.
 
-`exotel mcp proxy` (the relay your agents run) **ignores both variables**: agent configs are often checked into a
-repository (`.mcp.json`, `.cursor/mcp.json`, `.vscode/mcp.json`), and a cloned repo could otherwise point the relay,
-and your credentials, at its own server through an `env` block you never see. The relay always uses
-`https://mcp.exotel.com/mcp` unless its own command line says `exotel mcp proxy --url <url>` for another Exotel host
-(`https://*.exotel.com` or `*.exotel.in`). It never sends your credentials to any other host: there is no custom-host
-override for the relay. To use a self-hosted MCP server, connect your agent to it directly. `exotel init`
-never writes these into agent configs, and drops `EXOTEL_MCP_URL` / `EXOTEL_ALLOW_CUSTOM_HOST` from an `exotel`
-entry it refreshes. If an agent asks to start an `exotel` server whose command has `--url`
+`exotel mcp proxy` (the relay your agents run) **only ever talks to Exotel hosts** (`https://*.exotel.com` or
+`*.exotel.in`): agent configs are often checked into a repository (`.mcp.json`, `.cursor/mcp.json`,
+`.vscode/mcp.json`), and a cloned repo could otherwise point the relay, and your credentials, at its own server
+through an `env` block you never see. It uses `--url <url>` from its own command line, else an `EXOTEL_MCP_URL` that
+names an Exotel host (staging, another region), else `https://mcp.exotel.com/mcp`. An `EXOTEL_MCP_URL` naming any
+other host is refused (nothing is sent), and `EXOTEL_ALLOW_CUSTOM_HOST` is ignored: there is no custom-host override
+for the relay. To use a self-hosted MCP server, connect your agent to it directly. `exotel init` never writes these
+into agent configs; on an `exotel` entry it refreshes it keeps an Exotel-host `EXOTEL_MCP_URL` and drops the rest. If an agent asks to start an `exotel` server whose command has `--url`
 and you did not put it there, say no.
 
 Agent configs written by `exotel init` run the installed `exotel`, or `npx -y exotel-cli@<this version>` when it is
@@ -183,6 +184,11 @@ npm pack                     # bundles ../skills into the package
   - with Basic auth and `--ws-proxy`, event POSTs still need Basic, but Exotel's StartStream sends no Basic
     credentials, so the WebSocket upgrade is accepted with the path token instead (the CLI puts it in the stream URL);
   - `--no-auth` turns the check off (anyone with the tunnel URL can post fake events and reach your bot).
+  - The token and the URL hint go to stderr even with `--json`, and a refused request (401) is reported on stderr,
+    at most once a minute. Exotel does not retry a 401, so an event sent to the wrong URL is lost.
+  - **Upgrading from 0.2.0:** event URLs without the token now get 401. Use the new URL the CLI prints (or set up
+    Basic auth). For an inbound DID that Exotel support attached to the old URL, ask support to attach the new one,
+    and run with `--no-auth` only until they have.
 - Credentials file: `~/.config/exotel/credentials.json` is plain JSON, mode 0600 in a 0700 directory; the CLI
   re-tightens both if they were loosened (a custom `EXOTEL_CONFIG_DIR` directory is left alone; the file is still
   fixed or warned about). Do not let an agent read it: the bundled skills tell agents to use the CLI or MCP tools.

@@ -805,8 +805,11 @@ test('credentials are only ever sent to Exotel over HTTPS', async () => {
     await assert.rejects(new McpClient({ token: 't' }, { url: 'https://evil.example.com/mcp' }).post({ jsonrpc: '2.0', id: 1, method: 'tools/list' }).catch((e) => { throw e; }), /Refusing/);
     await assert.rejects(creds.verify({ api_domain: 'https://evil.example.com', account_sid: 'a', token: 't' }), /Refusing/);
     process.env.EXOTEL_ALLOW_CUSTOM_HOST = '1';
+    assert.throws(() => rest.assertExotelHost('http://127.0.0.1:9999/mcp'), /Refusing/, 'env alone is not enough outside a terminal');
+    rest.setAllowCustomHost(true);
     rest.assertExotelHost('http://127.0.0.1:9999/mcp');
   } finally {
+    rest.setAllowCustomHost(false);
     if (before === undefined) delete process.env.EXOTEL_ALLOW_CUSTOM_HOST; else process.env.EXOTEL_ALLOW_CUSTOM_HOST = before;
   }
 });
@@ -823,7 +826,7 @@ test('voice-ai connect --wait: a refused call shows Exotel\'s error and exits 1;
   });
   const run = () => new Promise((resolve) => {
     const t0 = Date.now();
-    const p = spawn(process.execPath, [BIN, 'voice-ai', 'connect', '--to', '+919876543210', '--stream-url', 'wss://b.example.com/', '--wait', '--yes', '--json'], {
+    const p = spawn(process.execPath, [BIN, 'voice-ai', 'connect', '--to', '+919876543210', '--stream-url', 'wss://b.example.com/', '--wait', '--yes', '--json', '--allow-custom-host'], {
       env: { ...process.env, EXOTEL_AUTH_JSON: JSON.stringify({ ...AUTH, api_domain: `http://127.0.0.1:${srv.address().port}` }), EXOTEL_ALLOW_CUSTOM_HOST: '1', EXOTEL_CONFIG_DIR: '/nonexistent' },
     });
     let out = '';

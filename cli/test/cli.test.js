@@ -241,8 +241,8 @@ test('npx fallback is always pinned to this version (the relay holds credentials
   }
 });
 
-test('EXOTEL_ALLOW_CUSTOM_HOST: a non-Exotel host is allowed only with a stderr warning; without it, refused', () => {
-  const { assertExotelHost } = require('../lib/rest');
+test('--allow-custom-host: a non-Exotel host is allowed only with a stderr warning; without it, refused', () => {
+  const { assertExotelHost, setAllowCustomHost } = require('../lib/rest');
   const prev = process.env.EXOTEL_ALLOW_CUSTOM_HOST;
   const origWrite = process.stderr.write;
   let err = '';
@@ -252,7 +252,10 @@ test('EXOTEL_ALLOW_CUSTOM_HOST: a non-Exotel host is allowed only with a stderr 
     assert.throws(() => assertExotelHost('http://mcp.exotel.com/mcp'), /Refusing to send/);
     assert.throws(() => assertExotelHost('https://mcp.exotel.com.evil.io/mcp'), /Refusing to send/);
     assertExotelHost('https://mcp.exotel.com/mcp');
+    // Not a terminal (as for an agent): the variable alone does not unlock it, and the error says what does.
     process.env.EXOTEL_ALLOW_CUSTOM_HOST = '1';
+    assert.throws(() => assertExotelHost('https://selfhosted.example.net/mcp'), /pass --allow-custom-host on the command line/);
+    setAllowCustomHost(true);
     process.stderr.write = (s) => { err += s; return true; };
     assertExotelHost('https://selfhosted.example.net/mcp');
     assertExotelHost('https://selfhosted.example.net/mcp');
@@ -261,6 +264,7 @@ test('EXOTEL_ALLOW_CUSTOM_HOST: a non-Exotel host is allowed only with a stderr 
     assertExotelHost('http://api.in.exotel.com/v1');
   } finally {
     process.stderr.write = origWrite;
+    setAllowCustomHost(false);
     if (prev === undefined) delete process.env.EXOTEL_ALLOW_CUSTOM_HOST; else process.env.EXOTEL_ALLOW_CUSTOM_HOST = prev;
   }
   assert.strictEqual((err.match(/https:\/\/selfhosted\.example\.net/g) || []).length, 1, 'warned once per origin');

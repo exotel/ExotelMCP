@@ -225,7 +225,8 @@ async function eventsCmd(sub, flags) {
       ...evAuth, logFile, wsProxyPort,
       onEvent: (r) => (require('../io').isJson() ? process.stdout.write(JSON.stringify(r) + '\n') : process.stdout.write(ev.summarize(r) + '\n')),
     });
-    info(`Listening for Exotel events on http://${server.address().address}:${server.address().port}/ (acks 200 immediately).
+    // stderr even with --json: without the secret path the receiver answers 401 to every event.
+    require('../io').warn(`Listening for Exotel events on http://${server.address().address}:${server.address().port}/ (acks 200 immediately).
 Exotel needs a public HTTPS URL: expose this port (e.g. \`ngrok http ${port}\` or \`cloudflared tunnel --url http://localhost:${port}\`)
 and pass that https URL as --events. Exotel callbacks come from ${ev.EXOTEL_SOURCE_IPS.join(', ')}.${logFile ? `\nLogging to ${logFile}` : ''}
 ${ev.authHint(evAuth, wsProxyPort)}

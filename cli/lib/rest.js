@@ -102,6 +102,19 @@ function approve(req) {
  * EXOTEL_ALLOW_CUSTOM_HOST=1.
  */
 const warnedHosts = new Set();
+let customHostFlag = false;
+/** The global --allow-custom-host flag (bin/exotel.js). Never set by the environment. */
+function setAllowCustomHost(v) { customHostFlag = v === true; }
+
+/** https and *.exotel.com / *.exotel.in: the only place the saved credentials may go without an override. */
+function isExotelUrl(url) {
+  try {
+    const u = new URL(url);
+    return u.protocol === 'https:' && /(^|\.)exotel\.(com|in)$/i.test(u.hostname);
+  } catch {
+    return false;
+  }
+}
 
 /**
  * `allowCustomHost` undefined: EXOTEL_ALLOW_CUSTOM_HOST=1 decides (every command except the agent relay).
@@ -114,8 +127,12 @@ function assertExotelHost(url, { allowCustomHost } = {}) {
   const https = u.protocol === 'https:';
   const exotelHost = /(^|\.)exotel\.(com|in)$/i.test(u.hostname);
   const fromFlag = allowCustomHost !== undefined;
-  const switchName = fromFlag ? '--allow-custom-host' : 'EXOTEL_ALLOW_CUSTOM_HOST=1';
-  if (fromFlag ? allowCustomHost === true : process.env.EXOTEL_ALLOW_CUSTOM_HOST === '1') {
+  // The variable alone is not enough outside a terminal: an agent's or a cloned repo's settings can set it for
+  // every command the agent runs (VO-6436). Scripts and agents pass --allow-custom-host on the command line.
+  const envSet = process.env.EXOTEL_ALLOW_CUSTOM_HOST === '1';
+  const envAllowed = envSet && require('./io').interactive();
+  const switchName = fromFlag || customHostFlag ? '--allow-custom-host' : 'EXOTEL_ALLOW_CUSTOM_HOST=1';
+  if (fromFlag ? allowCustomHost === true : customHostFlag || envAllowed) {
     // Allowed on purpose (self-hosted or test server), but never silently: say once per origin where the
     // credentials go and what is wrong with it. stderr only, so `exotel mcp proxy` keeps stdout clean for the agent.
     const problems = [!exotelHost && 'not an Exotel host', !https && 'not encrypted (plain HTTP)'].filter(Boolean);
@@ -126,8 +143,11 @@ function assertExotelHost(url, { allowCustomHost } = {}) {
     return;
   }
   if (!https || !exotelHost) {
+    const how = fromFlag ? 'pass --allow-custom-host'
+      : envSet ? 'pass --allow-custom-host on the command line (EXOTEL_ALLOW_CUSTOM_HOST=1 applies only in an interactive terminal)'
+        : 'pass --allow-custom-host (or set EXOTEL_ALLOW_CUSTOM_HOST=1 in an interactive terminal)';
     throw new CliError(`Refusing to send your Exotel credentials to ${u.protocol}//${u.host}: only https://*.exotel.com or *.exotel.in. `
-      + `Check the region / api_domain (exotel whoami). For a self-hosted server ${fromFlag ? 'pass --allow-custom-host' : 'set EXOTEL_ALLOW_CUSTOM_HOST=1'}. Nothing was sent.`, EXIT.USAGE);
+      + `Check the region / api_domain (exotel whoami). For a self-hosted server you trust, ${how}. Nothing was sent.`, EXIT.USAGE);
   }
 }
 
@@ -176,4 +196,4 @@ async function send(req, { timeoutMs = 30000 } = {}) {
   return result;
 }
 
-module.exports = { withCause, approve, hosts, expandPath, seg, buildRequest, preview, send, TRUNK_ERRORS, assertExotelHost };
+module.exports = { withCause, approve, hosts, expandPath, seg, buildRequest, preview, send, TRUNK_ERRORS, assertExotelHost, isExotelUrl, setAllowCustomHost };

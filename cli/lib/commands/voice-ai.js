@@ -169,7 +169,7 @@ async function voiceAiViaLegs(flags) {
         if (/^(leg_terminated|leg_failed_to_create)$/.test(e.event_name)) finish();
       },
     });
-    info(`Event receiver on :${port} (must be reachable at ${given}). ${ev.authHint(evAuth, wsProxyPort)}`);
+    require("../io").warn(`Event receiver on :${port} (must be reachable at ${given}). ${ev.authHint(evAuth, wsProxyPort)}`);
   }
   const c = await rest.send(rest.approve(rest.buildRequest(a, create)));
   legSid = (data(c).data || {}).leg_sid;
@@ -389,7 +389,7 @@ async function voiceAiInbound(flags) {
       }
     },
   });
-  info(`Listening on 127.0.0.1:${port} (expose it at ${given}). ${ev.authHint(evAuth, wsProxyPort)}\nOnce support has attached ${number}, call it; Ctrl+C to stop.`);
+  require("../io").warn(`Listening on 127.0.0.1:${port} (expose it at ${given}). ${ev.authHint(evAuth, wsProxyPort)}\nOnce support has attached ${number}, call it; Ctrl+C to stop.`);
   await new Promise((resolve) => {
     const stop = () => server.close(resolve);
     process.on('SIGINT', stop);

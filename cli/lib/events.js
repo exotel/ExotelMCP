@@ -60,7 +60,7 @@ function authFromEnv(flags = {}, env = process.env) {
 
 /** EXOTEL_EVENTS_TOKEN, or the saved token (created on first use, printed once). */
 function eventsToken(env = process.env) {
-  const { CliError, EXIT, info } = require('./io');
+  const { CliError, EXIT, warn } = require('./io');
   if (env.EXOTEL_EVENTS_TOKEN) {
     if (!TOKEN_RE.test(env.EXOTEL_EVENTS_TOKEN)) throw new CliError('EXOTEL_EVENTS_TOKEN must be 16-128 characters of A-Z a-z 0-9 _ -', EXIT.USAGE);
     return env.EXOTEL_EVENTS_TOKEN;
@@ -78,7 +78,7 @@ function eventsToken(env = process.env) {
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
   fs.writeFileSync(file, `${t}\n`, { mode: 0o600 });
   fs.chmodSync(file, 0o600);
-  info(`Generated a secret for the event receiver: ${t}\n  Saved in ${file} (reused on every run; delete the file to rotate it, or set EXOTEL_EVENTS_TOKEN).`);
+  warn(`Generated a secret for the event receiver: ${t}\n  Saved in ${file} (reused on every run; delete the file to rotate it, or set EXOTEL_EVENTS_TOKEN).`);
   return t;
 }
 
@@ -143,6 +143,22 @@ function authorize(req, { basicUser, basicPass, token }, upgrade = false) {
   return req.url;
 }
 
+/**
+ * A refused request is otherwise invisible, and Exotel does not retry a 401: say so on stderr (even with --json),
+ * at most once a minute, without the secret itself.
+ */
+let last401 = 0;
+function note401({ basicUser, token }, now = Date.now()) {
+  if (now - last401 < 60000) return false;
+  last401 = now;
+  const tokenFile = (() => { try { return path.join(require('./credentials').configDir(), TOKEN_FILE); } catch { return TOKEN_FILE; } })();
+  require('./io').warn(basicUser
+    ? 'exotel events: refused an event without the Basic credentials (401; Exotel does not retry it). Configure the same user/password for this event URL with Exotel.'
+    : `exotel events: refused a request without the secret path (401; Exotel does not retry it). The URL must be https://<your tunnel>/<token>/… with the token from EXOTEL_EVENTS_TOKEN or ${tokenFile}. `
+      + 'Event URLs set up with exotel-cli 0.2.0 (including inbound DIDs attached by Exotel support) need the token added: ask support to re-attach the new URL, and run with --no-auth only until then.');
+  return true;
+}
+
 /** Local receiver: acks immediately (200), then prints/forwards the event. Refuses to start with no auth unless noAuth. */
 function listen({ port = 8080, host = '127.0.0.1', basicUser, basicPass, token, noAuth, onEvent, logFile, wsProxyPort }) {
   if (!basicUser && !token && !noAuth) {
@@ -156,6 +172,7 @@ function listen({ port = 8080, host = '127.0.0.1', basicUser, basicPass, token, 
       return res.end();
     }
     if (authorize(req, auth) === null) {
+      note401(auth);
       res.writeHead(401);
       return res.end();
     }
@@ -510,4 +527,4 @@ function scaffold(lang, dir, { force = false } = {}) {
   return { file, status: 'created' };
 }
 
-module.exports = { authFromEnv, authForWsProxy, proxiedStreamUrl, authMode, authHint, eventsToken, withToken, sameHost, authorize, listen, summarize, scaffold, TEMPLATES, EXOTEL_SOURCE_IPS, checkBasic };
+module.exports = { note401, authFromEnv, authForWsProxy, proxiedStreamUrl, authMode, authHint, eventsToken, withToken, sameHost, authorize, listen, summarize, scaffold, TEMPLATES, EXOTEL_SOURCE_IPS, checkBasic };

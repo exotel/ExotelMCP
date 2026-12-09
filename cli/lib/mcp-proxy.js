@@ -47,7 +47,7 @@ function makeClientSource(creds, Client = McpClient, options = {}) {
 function proxyTarget(flags = {}, env = process.env) {
   const { DEFAULT_URL } = require('./mcp');
   const { CliError, EXIT } = require('./io');
-  const ignored = ['EXOTEL_MCP_URL', 'EXOTEL_ALLOW_CUSTOM_HOST'].filter((k) => env[k] !== undefined && env[k] !== '');
+  const ignored = ['EXOTEL_ALLOW_CUSTOM_HOST'].filter((k) => env[k] !== undefined && env[k] !== '');
   if (flags.url === true || flags.url === '') throw new CliError('--url needs the MCP server URL, e.g. --url https://mcp.exotel.com/mcp', EXIT.USAGE);
   // The relay sends the saved credentials on every request and agent configs can come from a cloned repo,
   // so it talks only to Exotel hosts: no custom-host override here (VO-6436). Self-hosted servers are
@@ -56,8 +56,19 @@ function proxyTarget(flags = {}, env = process.env) {
     throw new CliError('exotel mcp proxy only talks to Exotel hosts (https://*.exotel.com or *.exotel.in); '
       + '--allow-custom-host is not supported here. Connect your agent to a self-hosted server directly.', EXIT.USAGE);
   }
-  const url = flags.url ? String(flags.url) : DEFAULT_URL;
-  require('./rest').assertExotelHost(url, { allowCustomHost: false });
+  const rest = require('./rest');
+  let url = flags.url ? String(flags.url) : DEFAULT_URL;
+  const envUrl = env.EXOTEL_MCP_URL;
+  if (!flags.url && envUrl) {
+    // Another Exotel host (staging, a region) is kept: the credentials still go only to Exotel. Anything else is
+    // refused rather than silently swapped for production, so nobody's calls land in the wrong environment.
+    if (!rest.isExotelUrl(envUrl)) {
+      throw new CliError('EXOTEL_MCP_URL is not an Exotel host, and exotel mcp proxy only talks to https://*.exotel.com or *.exotel.in. '
+        + 'Remove EXOTEL_MCP_URL from this agent entry (or connect the agent to that server directly). Nothing was sent.', EXIT.USAGE);
+    }
+    url = envUrl;
+  }
+  rest.assertExotelHost(url, { allowCustomHost: false });
   return { url, allowCustomHost: false, ignored };
 }
 

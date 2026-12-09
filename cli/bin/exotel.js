@@ -575,7 +575,7 @@ EVERYTHING ELSE
 FLAGS   --json  --dry-run  --yes/-y  --force
 EXIT    0 ok · 1 error · 2 usage · 3 confirmation needed · 4 not logged in
 ENV     EXOTEL_ACCOUNT_SID EXOTEL_API_KEY EXOTEL_API_TOKEN EXOTEL_API_BASE_URL EXOTEL_CALLER_ID
-        EXOTEL_AUTH_JSON EXOTEL_MCP_URL (not used by "mcp proxy": --url) EXOTEL_CONFIG_DIR
+        EXOTEL_AUTH_JSON EXOTEL_MCP_URL (Exotel hosts only for "mcp proxy") EXOTEL_CONFIG_DIR
         EXOTEL_ALLOW_CUSTOM_HOST=1 (credentials go only to https://*.exotel.com / *.exotel.in otherwise)`;
 
 const SUBHELP = {
@@ -626,6 +626,7 @@ ${ui.c.dim('All commands: exotel help all   ·   Help for one: exotel help <comm
 async function main(argv) {
   const { pos, flags, names } = parseArgs(argv);
   if (flags.json) setJson(true);
+  require('../lib/rest').setAllowCustomHost(flags['allow-custom-host'] === true);
   const [cmd, sub, ...rest] = pos;
   // Plain version unless --json is asked for explicitly (scripts and package managers parse it).
   if (flags.version) return void process.stdout.write(flags.json ? `${JSON.stringify({ version: pkg.version })}\n` : `${pkg.version}\n`);
