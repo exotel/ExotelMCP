@@ -274,7 +274,8 @@ public class LegsService {
                 + "exotel voicebot attach --number " + number.trim() + " --app-id <flow id>, or Dashboard > ExoPhones.");
             ArrayNode b = out.putArray("exomlSteps");
             b.add("1. Ask Exotel support to attach " + number.trim() + " (Legs inbound) to your public HTTPS event endpoint "
-                + "(there is no public API for this step). Ask for Basic auth on it.");
+                + "(there is no public API for this step). Protect it: Basic auth, or a secret path. The Exotel CLI receiver "
+                + "(exotel leg inbound prints the URL) uses https://<host>/<token>/events; the scaffold uses /exotel/events/<token>.");
             b.add("2. Your endpoint acks every POST with 200 within 1 s, then acts on the event (next step goes to POST "
                 + DEFAULT_CPAAS + "/v2/accounts/{account_sid}/legs/{leg_sid}/actions):");
             b.add("   on leg_incoming: " + "<Flow><Answer/></Flow>");

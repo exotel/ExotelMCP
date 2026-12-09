@@ -64,8 +64,10 @@ class VoiceBotToolsServiceCorpusTest {
     }
 
     @Test
-    void onlyOpenApiToolsCanBeCreated() {
+    void codeToolsCannotBeCreatedButDataToolsCan() {
         assertNull(VoiceBotToolsService.toolTypeProblem("openapi"));
+        assertNull(VoiceBotToolsService.toolTypeProblem("knowledge_base"));
+        assertNull(VoiceBotToolsService.toolTypeProblem("tabular_data"));
         assertNull(VoiceBotToolsService.toolTypeProblem(" OpenAPI "));
         for (String t : new String[] {"python", "code", "lambda", "", null}) {
             assertNotNull(VoiceBotToolsService.toolTypeProblem(t), String.valueOf(t));

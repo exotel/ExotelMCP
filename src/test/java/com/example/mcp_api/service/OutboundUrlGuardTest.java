@@ -135,7 +135,8 @@ class OutboundUrlGuardTest {
                 + "      - setHeader:\n          name: CamelHttpQuery\n          simple: id=${exchangeProperty.order_id.replace(' ', '%20')}\n"
                 + "      - setBody:\n          constant: '{\"open\": \"09:00\", \"close\": \"21:00\", \"site\": \"https://shop.example.com\"}'\n"
                 + "      - to:\n          uri: https://api.example.com/orders?bridgeEndpoint=true\n"
-                + "      - toD:\n          uri: https://api.example.com/orders/${exchangeProperty.order_id}\n"
+                + "      - setHeader:\n          name: CamelHttpPath\n          simple: /orders/${exchangeProperty.order_id}\n"
+                + "      - to:\n          uri: https://api.example.com\n"
                 + "      - log: 'Note: done'\n";
         assertEquals(List.of(), OutboundUrlGuard.camelYamlProblems(example));
     }
@@ -282,5 +283,27 @@ class OutboundUrlGuardTest {
         }
         assertEquals("toD", OutboundUrlGuard.camelCase("to-d"));
         assertEquals("interceptSendToEndpoint", OutboundUrlGuard.camelCase("intercept-send-to-endpoint"));
+    }
+
+    @Test
+    void endpointUrisBuiltFromExpressionsSwaggerBasePathAndRemoteRefsAreRefused() throws Exception {
+        String head = "- route:\n    from:\n      uri: direct:start\n      steps:\n";
+        for (String step : new String[] {
+                "        - toD: \"https://api.example.com/orders/${body}\"\n",
+                "        - toD: \"https://api.example.com/x?${header.q}\"\n",
+                "        - to-d:\n            uri: \"https://api.example.com/x?a=1&${header.q}\"\n"}) {
+            assertFalse(OutboundUrlGuard.camelYamlProblems(head + step).isEmpty(), step);
+        }
+        assertEquals(List.of(), OutboundUrlGuard.camelYamlProblems(head
+                + "        - setHeader:\n            name: CamelHttpPath\n            simple: \"/orders/${header.id}\"\n"
+                + "        - to: https://api.example.com\n"));
+        ObjectMapper om = new ObjectMapper();
+        assertFalse(OutboundUrlGuard.openApiServerProblems(om.readTree(
+                "{\"swagger\":\"2.0\",\"host\":\"api.example.com\",\"basePath\":\"@169.254.169.254/latest\",\"paths\":{\"/m\":{}}}")).isEmpty());
+        assertFalse(OutboundUrlGuard.openApiServerProblems(om.readTree(
+                "{\"openapi\":\"3.0.0\",\"servers\":[{\"url\":\"https://api.example.com\"}],\"paths\":{\"/m\":{\"get\":{\"responses\":{\"200\":{\"$ref\":\"http://10.0.0.5/x\"}}}}}}")).isEmpty());
+        assertEquals(List.of(), OutboundUrlGuard.openApiServerProblems(om.readTree(
+                "{\"swagger\":\"2.0\",\"host\":\"api.example.com\",\"basePath\":\"/v1\",\"paths\":{\"/m\":{\"get\":{\"responses\":{\"200\":{\"$ref\":\"#/definitions/X\"}}}}}}")));
+        assertEquals(List.of(), OutboundUrlGuard.configUrlProblems(om.readTree("{\"knowledge_corpus_id\":\"c1\"}")));
     }
 }

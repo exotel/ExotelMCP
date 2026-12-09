@@ -91,7 +91,8 @@ public class BilledToolGuard {
             "(?i)(nothing was sent|client error: http 4\\d\\d|\\(http 4\\d\\d|^error 4\\d\\d\\b)");
     /** Answers given before any request leaves this server (missing or malformed arguments, missing credentials). */
     private static final java.util.regex.Pattern PRE_SEND_TEXT = java.util.regex.Pattern.compile(
-            "(?i)(^missing |^unknown tool|^error: [\\w .\\[\\]-]{1,60} (is|are) required\\b)");
+            "(?i)(^missing |^unknown tool|^error: [\\w .\\[\\]-]{1,60} (is|are) required\\b|\\bmust be (a |an |one of |at )|\\bneeds your\\b"
+                    + "|^invalid argument:)");
 
     private static final class Entry {
         final String fingerprint;
@@ -115,6 +116,8 @@ public class BilledToolGuard {
         private final String entryKey;   // non-null when a keyed entry must be completed
         private final String fingerprint;
         private final BilledToolGuard owner;
+        private String toolName = "";
+        private String caller = "";
         private boolean done;
 
         private Decision(boolean proceed, String response, boolean isError, String note, String entryKey,
@@ -152,7 +155,12 @@ public class BilledToolGuard {
         public void complete(String result, boolean threw) {
             if (owner == null || done) return;
             done = true;
-            owner.finish(entryKey, fingerprint, result, classify(result, threw));
+            Outcome outcome = classify(result, threw);
+            if (outcome == Outcome.MAYBE_SENT) {
+                logger.warn("Billed tool {} for {} ended in an error that may have sent it; retries with its key are blocked",
+                        toolName, caller);
+            }
+            owner.finish(entryKey, fingerprint, result, outcome);
         }
     }
 
@@ -204,6 +212,8 @@ public class BilledToolGuard {
 
     public Decision begin(String caller, String toolName, Map<String, Object> arguments) {
         Decision d = decide(caller, toolName, arguments);
+        d.toolName = toolName;
+        d.caller = caller;
         // Every refusal or replay is a support question later ("my SMS was not sent"): one line, no arguments.
         if (!d.proceed()) logger.info("Billed tool {} not run for {}: {}", toolName, caller, refusalReason(d));
         return d;
@@ -290,6 +300,7 @@ public class BilledToolGuard {
         if (result == null) return Outcome.NOT_SENT;
         String t = result.strip();
         boolean errorShaped = t.startsWith("Error") || t.startsWith("Missing ") || t.startsWith("Unknown tool")
+                || t.startsWith("Invalid argument:")
                 || onlyMessageField(t);
         // A result that is not an error (e.g. a placed bot call whose StartStream got 409) was sent, whatever text
         // it carries: only error-shaped answers can be NOT_SENT (VO-6436 review C1).
@@ -324,7 +335,6 @@ public class BilledToolGuard {
             inFlight.computeIfPresent(fingerprint, (k, n) -> n > 1 ? n - 1 : null);
             if (outcome != Outcome.NOT_SENT) remember(byFingerprint, fingerprint, now);
         }
-        if (outcome == Outcome.MAYBE_SENT) logger.warn("Billed tool call ended in an error that may have sent it; retries are blocked");
         if (entryKey == null) return;
         Entry entry = byKey.get(entryKey);
         if (entry == null) return; // evicted meanwhile
@@ -348,9 +358,11 @@ public class BilledToolGuard {
     /** Caller identity for the dedupe tables: an account id, never a secret. */
     static String callerId(AuthCredentials creds) {
         if (creds == null) return "anonymous";
-        for (String id : new String[] {creds.getAccountSid(), creds.getCallsAccountId(), creds.getVoicebotAccountId()}) {
-            if (id != null && !id.isBlank()) return "acct:" + id.trim();
-        }
+        // Only an account a backend accepted in this request (as for the cqa_login key): an unproven id in the header
+        // must not put a caller in another account's dedupe and idempotency namespace.
+        java.util.Set<String> proven = creds.accountIdsVerifiedElsewhere();
+        if (creds.getAccountSid() != null && proven.contains(creds.getAccountSid())) return "acct:" + creds.getAccountSid().trim();
+        if (!proven.isEmpty()) return "acct:" + new java.util.TreeSet<>(proven).first().trim();
         String raw = creds.getRawHeader();
         return raw == null || raw.isBlank() ? "anonymous" : "hdr:" + sha256(raw);
     }

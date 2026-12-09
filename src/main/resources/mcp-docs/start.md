@@ -18,7 +18,7 @@ account (tenant = account SID, case-sensitive)
  |   `- agents [1..10] {name, instruction, llm_config, mcp_tools}
  |                                                        `- {"tool_name": "tool_server.TOOL_NAME", "name": "TOOL_NAME"}
  |- persona ............ shared text blocks referenced by assistants (persona_id)
- |- Tools Server tenant  tools (openapi, python, knowledge_base, tabular_data), data tables, knowledge corpora
+ |- Tools Server tenant  tools (openapi, knowledge_base, tabular_data; python read-only), data tables, knowledge corpora
  `- Tools Extension .... routes (Camel YAML) served as URLs; attach one as an openapi tool
 ```
 

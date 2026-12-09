@@ -400,7 +400,7 @@ public class ExotelService {
             return response;
         } catch (Exception e) {
             logger.error("Error placing Connect Voice AI call", e);
-            return "{\"message\":\"" + String.valueOf(e.getMessage()).replace("\"", "'") + "\"}";
+            return messageJson(e.getMessage());
         }
     }
 

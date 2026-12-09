@@ -64,7 +64,7 @@ Classes: R = READ, D = DRAFT, L = LIVE, X = DESTRUCTIVE, C = CALL, E = EXECUTES 
 |---|---|---|---|---|
 | `exotel_tools_server_tenant_create` | Register the tenant | D | `tenantId` (account SID), `name` | Once per account; "already exists" is fine. |
 | `exotel_tools_server_tool_list` / `exotel_tools_server_tool_get` | Tools | R | `limit` (20, max 100), `offset`, `active`, `type` / `toolId` | |
-| `exotel_tools_server_tool_create` | New tool, inactive, version 1 | D | `name`, `type`, `description`, `definitionJson` | openapi, python, knowledge_base, tabular_data. Names never reusable. |
+| `exotel_tools_server_tool_create` | New tool, inactive, version 1 | D | `name`, `type`, `description`, `definitionJson` | openapi, knowledge_base, tabular_data (python tools are read-only through this server). Names never reusable. |
 | `exotel_tools_server_tool_update` | Activate, deactivate, switch version | L | `toolId`, `status`, `currentVersionId` | Send `status` with `currentVersionId`; version must be tested. User's yes first. |
 | `exotel_tools_server_tool_version_list` / `exotel_tools_server_tool_version_get` | Versions | R | `toolId`, `versionId` | |
 | `exotel_tools_server_tool_version_create` | New inactive version | D | `toolId`, `definitionJson`, `changelog` | Live only after `tool_update`. |

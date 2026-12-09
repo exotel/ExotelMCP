@@ -70,8 +70,11 @@ loopback, link-local and metadata addresses, `localhost` and internal names, a h
 `recipientList` / `routingSlip` / `dynamicRouter` / `serviceCall`, scripting and bean steps (`groovy`, `js`,
 `language`, `bean`, `method`, `ref`, `process`, `script`, `xpath`, `beans` ...), and Simple functions that
 reach the context, beans, classes, properties or the environment (`${camelContext...}`, `${bean:...}`,
-`${env.X}`, `${sys.X}`, `getClass`). Expressions in the path or query (`toD` with
-`https://api.example.com/orders/${...}`) are fine.
+`${env.X}`, `${sys.X}`, `getClass`), redirect options (`followRedirects`, `*.redirectsEnabled`), and any
+expression inside an endpoint URI (`toD` with `https://api.example.com/orders/${...}`): data there could add
+endpoint options or change the target. Write the URI literally and set the dynamic part with
+`setHeader: {name: CamelHttpPath, simple: "/orders/${header.order_id}"}` (or `CamelHttpQuery`) before `to`.
+`exotel_voicebot_te_route_test` refuses `Camel*` keys in `headersJson`.
 
 Simple expressions: `${body[a][0][b]}`, `${header.X}`, `${exchangeProperty.X}`, `${bodyAs(String)}`,
 `${exchangeId}`, `${x.substring(3)}`, `${x.replace(' ', '%20')}`, with `==`, `>`, `startsWith`, `||`.

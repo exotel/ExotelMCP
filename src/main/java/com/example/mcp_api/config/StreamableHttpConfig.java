@@ -440,6 +440,7 @@ public class StreamableHttpConfig {
                 }
             }
 
+            boolean invoked = false;
             try {
             for (Object service : toolServices()) {
                 Method[] methods = service.getClass().getDeclaredMethods();
@@ -505,6 +506,7 @@ public class StreamableHttpConfig {
                         }
                         
                         // Invoke the method
+                        invoked = true;
                         toolResult = method.invoke(service, methodArgs);
                         break;
                     }
@@ -513,7 +515,9 @@ public class StreamableHttpConfig {
             }
             } catch (Throwable e) {
                 // The tool may have sent before it threw: keep the fingerprint, never replay this on the same key.
-                if (billing != null) billing.complete("Tool execution failed: " + e.getMessage(), true);
+                // Failing while converting arguments (before the tool ran) sent nothing.
+                if (billing != null) billing.complete(invoked ? "Tool execution failed: " + e.getMessage()
+                        : "Invalid argument: " + e.getMessage(), invoked);
                 throw e;
             }
             // A result that sent nothing (validation, Missing credentials, an Exotel 4xx) is forgotten so a corrected

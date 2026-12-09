@@ -156,13 +156,19 @@ public class VoiceBotToolsService {
     private String codeToolProblem(String toolId) throws Exception {
         String url = getBaseUrl() + "/tools/api/v1/tenants/" + getTenantId() + "/tools/" + toolId;
         ResponseEntity<String> r = restTemplate.exchange(url, HttpMethod.GET, new HttpEntity<>(jsonHeaders()), String.class);
-        return existingToolTypeProblem(toolTypeOf(objectMapper.readTree(r.getBody() == null ? "{}" : r.getBody())));
+        String problem = existingToolTypeProblem(toolTypeOf(objectMapper.readTree(r.getBody() == null ? "{}" : r.getBody())));
+        if (problem != null) logger.info("Code tool change refused for tenant {} tool {}", getTenantId(), sanitize(toolId));
+        return problem;
     }
 
-    /** Only OpenAPI tools: other Tools Server types run code in-process (Wiz, VO-6436 App. F). */
+    /** Tool types this server creates. python runs code in-process (Wiz, VO-6436 App. F), so it is never offered. */
+    static final java.util.Set<String> CREATABLE_TYPES = java.util.Set.of("openapi", "knowledge_base", "tabular_data");
+
     static String toolTypeProblem(String type) {
-        return "openapi".equalsIgnoreCase(type == null ? "" : type.trim()) ? null
-                : "Error: type must be 'openapi'. Other tool types are not available through this server.";
+        String t = type == null ? "" : type.trim().toLowerCase(java.util.Locale.ROOT);
+        return CREATABLE_TYPES.contains(t) ? null
+                : "Error: type must be openapi, knowledge_base or tabular_data. Code (python) tools are not available "
+                + "through this server. Nothing was created.";
     }
 
     private HttpHeaders jsonHeaders() {
@@ -313,12 +319,19 @@ public class VoiceBotToolsService {
             JsonNode definitionNode;
             try { definitionNode = objectMapper.readTree(definitionJson); }
             catch (Exception e) { return "Error: definitionJson is not valid JSON — " + e.getMessage(); }
-            List<String> urlProblems = OutboundUrlGuard.openApiServerProblems(definitionNode);
-            if (!urlProblems.isEmpty()) return "Error: " + String.join("; ", urlProblems);
+            String toolType = type.trim().toLowerCase(java.util.Locale.ROOT);
+            // Every type's definition is checked for URLs (openapi servers/paths; any URL a knowledge base or table
+            // definition might name), so no type can point the Tools Server at an internal address.
+            List<String> urlProblems = "openapi".equals(toolType)
+                    ? OutboundUrlGuard.openApiServerProblems(definitionNode) : OutboundUrlGuard.configUrlProblems(definitionNode);
+            if (!urlProblems.isEmpty()) {
+                logger.info("Tool create refused for tenant {}: {} URL problem(s) in definitionJson", getTenantId(), urlProblems.size());
+                return "Error: " + String.join("; ", urlProblems);
+            }
 
             ObjectNode payload = objectMapper.createObjectNode();
             payload.put("name", name);
-            payload.put("type", "openapi");
+            payload.put("type", toolType);
             if (description != null && !description.isBlank()) payload.put("description", description);
             payload.set("definition", definitionNode);
 

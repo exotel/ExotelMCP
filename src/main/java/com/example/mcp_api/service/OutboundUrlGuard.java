@@ -189,6 +189,11 @@ public final class OutboundUrlGuard {
             check("definitionJson.host", base, false, out);
             servers.add(base);
         }
+        if (definition.has("basePath")) {
+            String bp = definition.path("basePath").asText("");
+            if (!bp.matches("/[^@\\\\\\s?#]*")) out.add("definitionJson.basePath must be a plain path starting with '/'");
+        }
+        remoteRefs(definition, "definitionJson", out, 0);
         collectServers(definition, "definitionJson", out, servers, 0);
         JsonNode paths = definition.get("paths");
         if (paths != null && paths.isObject()) {
@@ -199,6 +204,20 @@ public final class OutboundUrlGuard {
             }
         }
         return out;
+    }
+
+    /** Any $ref that is not local (#/...) would be fetched by the Tools Server's OpenAPI parser. */
+    private static void remoteRefs(JsonNode node, String where, List<String> out, int depth) {
+        if (node == null || depth > MAX_DEPTH || out.size() >= MAX_PROBLEMS) return;
+        if (node.isObject()) {
+            JsonNode ref = node.get("$ref");
+            if (ref != null && ref.isTextual() && !ref.asText().startsWith("#")) {
+                out.add(where + ".$ref must be a local reference (#/...), not '" + snippet(ref.asText()) + "'");
+            }
+            for (Map.Entry<String, JsonNode> e : node.properties()) remoteRefs(e.getValue(), where + "." + e.getKey(), out, depth + 1);
+        } else if (node.isArray()) {
+            for (JsonNode n : node) remoteRefs(n, where, out, depth + 1);
+        }
     }
 
     /** Null when {@code key} is a plain path that keeps every server's host when appended to it. */
@@ -502,6 +521,13 @@ public final class OutboundUrlGuard {
             return;
         }
         check("yaml endpoint " + snippet(url), "https://" + authority + "/", false, out);
+        // toD resolves its evaluated text as an endpoint URI: data in it (a caller's words via ${body}) could add
+        // endpoint options (followRedirects, proxy) or rewrite the target. Dynamic parts go in CamelHttpPath / CamelHttpQuery.
+        if (url.contains("${") || url.contains("$simple{")) {
+            out.add("yaml endpoint '" + snippet(url) + "' builds its URI from an expression; write the URI literally and set "
+                    + "the dynamic part with setHeader CamelHttpPath / CamelHttpQuery");
+            return;
+        }
         int q = rest.indexOf('?');
         if (q >= 0 && PROXY_OPTION.matcher(rest.substring(q)).find()) {
             out.add("yaml endpoint '" + snippet(url) + "' sets a proxy option; remove it");

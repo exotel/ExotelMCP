@@ -2092,7 +2092,17 @@ public class VoiceBotBuilderTools {
             TeConn te = teConnection();
             ObjectNode envelope = MAPPER.createObjectNode();
             envelope.put("body", bodyJson == null ? "" : toJson(parseJsonArg(bodyJson, "bodyJson")));
-            if (headersJson != null) envelope.set("headers", requireObject(parseJsonArg(headersJson, "headersJson"), "headersJson"));
+            if (headersJson != null) {
+                JsonNode headers = requireObject(parseJsonArg(headersJson, "headersJson"), "headersJson");
+                // Camel* headers steer the route itself (CamelHttpUri replaces the target URL): never from a test call.
+                headers.fieldNames().forEachRemaining(k -> {
+                    if (k.regionMatches(true, 0, "camel", 0, 5)) {
+                        logger.info("TE route test refused: Camel header in headersJson");
+                        throw new IllegalArgumentException("headersJson must not set Camel headers ('" + k + "'); they control the route itself");
+                    }
+                });
+                envelope.set("headers", headers);
+            }
             if (queryParamsJson != null) envelope.set("query_params", requireObject(parseJsonArg(queryParamsJson, "queryParamsJson"), "queryParamsJson"));
             Upstream up = send(HttpMethod.POST, teUri(te, null, "routes", routeId.trim(), "runs"), te.conn(), envelope);
             Map<String, Object> out = up.status() >= 400 ? upstreamError(up.status(), up.body()) : ok(up.status());

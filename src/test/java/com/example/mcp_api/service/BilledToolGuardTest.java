@@ -221,8 +221,10 @@ class BilledToolGuardTest {
     @Test
     void callerIsTheAccountNeverTheSecret() {
         AuthCredentials core = AuthCredentials.parse("{\"token\":\"dG9rOnNlY3JldA==\",\"account_sid\":\"acme1\"}");
+        core.setProvenAccountIds(java.util.Set.of("acme1")); // as ExotelCredentialVerifier leaves it
         assertEquals("acct:acme1", BilledToolGuard.callerId(core));
         AuthCredentials bot = AuthCredentials.parse("{\"voicebot_api_key\":\"k\",\"voicebot_api_token\":\"t\",\"voicebot_account_id\":\"vb1\"}");
+        bot.setProvenAccountIds(java.util.Set.of("vb1"));
         assertEquals("acct:vb1", BilledToolGuard.callerId(bot));
         assertEquals("anonymous", BilledToolGuard.callerId(AuthCredentials.parse(null)));
     }
@@ -261,5 +263,20 @@ class BilledToolGuardTest {
         first.complete("{\"SMSMessage\":{\"Sid\":\"s1\"}}");
         assertEquals("duplicate_window", BilledToolGuard.refusalReason(
                 guard.begin("acct:A", "exotel_sms_send_single", sms("+919999999999", null))));
+    }
+
+    @Test
+    void preSendRefusalsAreNotSentAndCallerIdUsesOnlyProvenAccounts() {
+        for (String r : new String[] {
+                "{\"message\":\"toNumber must be a valid E.164 number\"}",
+                "Error: Legs needs your Exotel API credentials (key, token, account_sid).",
+                "Invalid argument: For input string: \"abc\""}) {
+            assertEquals(BilledToolGuard.Outcome.NOT_SENT, BilledToolGuard.classify(r, false), r);
+        }
+        com.example.mcp_api.auth.AuthCredentials c = com.example.mcp_api.auth.AuthCredentials.parse(
+                "{\"aiassist_username\":\"u\",\"aiassist_password\":\"p\",\"voicebot_account_id\":\"VICTIM\"}");
+        assertFalse(BilledToolGuard.callerId(c).equals("acct:VICTIM"), "an unproven account id is not an identity");
+        c.setProvenAccountIds(java.util.Set.of("VICTIM"));
+        assertEquals("acct:VICTIM", BilledToolGuard.callerId(c));
     }
 }
