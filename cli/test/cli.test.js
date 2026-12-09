@@ -252,9 +252,9 @@ test('--allow-custom-host: a non-Exotel host is allowed only with a stderr warni
     assert.throws(() => assertExotelHost('http://mcp.exotel.com/mcp'), /Refusing to send/);
     assert.throws(() => assertExotelHost('https://mcp.exotel.com.evil.io/mcp'), /Refusing to send/);
     assertExotelHost('https://mcp.exotel.com/mcp');
-    // Not a terminal (as for an agent): the variable alone does not unlock it, and the error says what does.
+    // The variable never unlocks it (terminal or not), and the error says what does.
     process.env.EXOTEL_ALLOW_CUSTOM_HOST = '1';
-    assert.throws(() => assertExotelHost('https://selfhosted.example.net/mcp'), /pass --allow-custom-host on the command line/);
+    assert.throws(() => assertExotelHost('https://selfhosted.example.net/mcp'), /no longer honoured/);
     setAllowCustomHost(true);
     process.stderr.write = (s) => { err += s; return true; };
     assertExotelHost('https://selfhosted.example.net/mcp');

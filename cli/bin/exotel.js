@@ -572,11 +572,11 @@ EVERYTHING ELSE
   Every command that changes your account (and every marked one) asks first: --yes (or a "y" at the
   prompt). Without it the CLI stops with exit code 3. Read-only commands never ask.
 
-FLAGS   --json  --dry-run  --yes/-y  --force
+FLAGS   --json  --dry-run  --yes/-y  --force  --allow-custom-host (send credentials to a non-Exotel host; not for "mcp proxy")
 EXIT    0 ok · 1 error · 2 usage · 3 confirmation needed · 4 not logged in
 ENV     EXOTEL_ACCOUNT_SID EXOTEL_API_KEY EXOTEL_API_TOKEN EXOTEL_API_BASE_URL EXOTEL_CALLER_ID
         EXOTEL_AUTH_JSON EXOTEL_MCP_URL (Exotel hosts only for "mcp proxy") EXOTEL_CONFIG_DIR
-        EXOTEL_ALLOW_CUSTOM_HOST=1 (credentials go only to https://*.exotel.com / *.exotel.in otherwise)`;
+        (credentials go only to https://*.exotel.com / *.exotel.in unless --allow-custom-host is passed)`;
 
 const SUBHELP = {
   completion: require('../lib/completion').COMPLETION_USAGE,

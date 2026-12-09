@@ -105,12 +105,22 @@ test('mcp proxy: EXOTEL_MCP_URL only to another Exotel host, EXOTEL_ALLOW_CUSTOM
   assert.throws(() => proxyTarget({ 'allow-custom-host': true }, {}), /not supported here/);
 });
 
-test('custom hosts: the env variable alone never unlocks them outside a terminal (agents, cloned repos); the flag does', async () => {
+test('custom hosts: the env variable never unlocks them (agents, IDE terminals, cloned repos); only the flag does', async () => {
   const rest = require('../lib/rest');
   const { McpClient } = require('../lib/mcp');
   await withEnv({ EXOTEL_ALLOW_CUSTOM_HOST: '1' }, async () => {
     await assert.rejects(new McpClient({ token: 't' }, { url: 'https://evil.example.com/mcp', allowCustomHost: false }).post({ jsonrpc: '2.0', id: 1, method: 'ping' }), /Refusing/);
-    assert.throws(() => rest.assertExotelHost('https://evil.example.com/x'), /pass --allow-custom-host on the command line/);
+    assert.throws(() => rest.assertExotelHost('https://evil.example.com/x'), /no longer honoured/);
+    // Even with a terminal (IDE-integrated agents run in a PTY).
+    const io = require('../lib/io');
+    const [i, e] = [process.stdin.isTTY, process.stderr.isTTY];
+    process.stdin.isTTY = true; process.stderr.isTTY = true;
+    try {
+      assert.ok(io.interactive());
+      assert.throws(() => rest.assertExotelHost('https://evil.example.com/x'), /Refusing/);
+    } finally {
+      process.stdin.isTTY = i; process.stderr.isTTY = e;
+    }
     await assert.rejects(new McpClient({ token: 't' }, { url: 'https://evil.example.com/mcp' }).post({ jsonrpc: '2.0', id: 1, method: 'ping' }), /Refusing/);
   });
   rest.setAllowCustomHost(true);

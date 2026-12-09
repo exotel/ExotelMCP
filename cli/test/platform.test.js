@@ -805,7 +805,7 @@ test('credentials are only ever sent to Exotel over HTTPS', async () => {
     await assert.rejects(new McpClient({ token: 't' }, { url: 'https://evil.example.com/mcp' }).post({ jsonrpc: '2.0', id: 1, method: 'tools/list' }).catch((e) => { throw e; }), /Refusing/);
     await assert.rejects(creds.verify({ api_domain: 'https://evil.example.com', account_sid: 'a', token: 't' }), /Refusing/);
     process.env.EXOTEL_ALLOW_CUSTOM_HOST = '1';
-    assert.throws(() => rest.assertExotelHost('http://127.0.0.1:9999/mcp'), /Refusing/, 'env alone is not enough outside a terminal');
+    assert.throws(() => rest.assertExotelHost('http://127.0.0.1:9999/mcp'), /Refusing/, 'the variable alone never unlocks a custom host');
     rest.setAllowCustomHost(true);
     rest.assertExotelHost('http://127.0.0.1:9999/mcp');
   } finally {

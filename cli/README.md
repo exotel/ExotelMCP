@@ -143,9 +143,9 @@ Environment variables override the saved file. `EXOTEL_AUTH_JSON` passes the ful
 your Exotel credentials** (they travel in the `Authorization` header). By default it is `https://mcp.exotel.com/mcp`.
 Credentials are only ever sent over HTTPS to `*.exotel.com` / `*.exotel.in`: any other URL is refused and nothing is
 sent. For a self-hosted or test MCP server you trust, pass `--allow-custom-host` on the command line; the CLI then
-prints a warning on stderr naming the host that receives your credentials. `EXOTEL_ALLOW_CUSTOM_HOST=1` does the same
-**only in an interactive terminal**: agents and scripts run without one, and an agent's settings or a cloned repo can
-set environment variables you never see, so there the flag is required.
+prints a warning on stderr naming the host that receives your credentials. `EXOTEL_ALLOW_CUSTOM_HOST` is no longer
+honoured: an agent's settings, an IDE terminal profile or a cloned repo can set environment variables you never see,
+so only the visible flag unlocks a custom host.
 
 `exotel mcp proxy` (the relay your agents run) **only ever talks to Exotel hosts** (`https://*.exotel.com` or
 `*.exotel.in`): agent configs are often checked into a repository (`.mcp.json`, `.cursor/mcp.json`,

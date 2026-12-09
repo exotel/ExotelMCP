@@ -1,7 +1,7 @@
 'use strict';
 // `exotel mcp proxy`: a local stdio MCP server that relays to the hosted Exotel MCP server, adding your
 // credentials from ~/.config/exotel/credentials.json (or EXOTEL_* environment variables) on each request.
-// It always talks to https://mcp.exotel.com/mcp unless its own command line says otherwise (--url, --allow-custom-host).
+// It only talks to Exotel hosts: --url, else an Exotel-host EXOTEL_MCP_URL, else https://mcp.exotel.com/mcp.
 // Coding agents are configured to run this command, so their config files never contain your API token:
 // there is exactly one copy of it, and `exotel logout` removes it.
 //
@@ -40,9 +40,9 @@ function makeClientSource(creds, Client = McpClient, options = {}) {
 /**
  * Where the relay sends requests (with the user's credentials). Agent configs are often checked into a repo
  * (.mcp.json, .cursor/mcp.json, .vscode/mcp.json), and their `env` block is easy to miss when the agent asks to
- * start a server. So the relay ignores EXOTEL_MCP_URL and EXOTEL_ALLOW_CUSTOM_HOST: a non-default server needs
- * `--url <url>`, and a non-Exotel or plain-HTTP one also `--allow-custom-host`, both visible on the command line.
- * The URL still goes through rest.assertExotelHost (refused, or allowed with a stderr warning).
+ * start a server. So the relay only talks to https Exotel hosts: `--url <url>`, else an EXOTEL_MCP_URL naming an
+ * Exotel host (staging, a region; any other value is refused), else the default. EXOTEL_ALLOW_CUSTOM_HOST and
+ * --allow-custom-host never apply here. The URL still goes through rest.assertExotelHost.
  */
 function proxyTarget(flags = {}, env = process.env) {
   const { DEFAULT_URL } = require('./mcp');

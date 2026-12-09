@@ -27,7 +27,7 @@ class McpClient {
     this.auth = auth;
     this.url = url;
     this.timeoutMs = timeoutMs;
-    this.allowCustomHost = allowCustomHost; // undefined: EXOTEL_ALLOW_CUSTOM_HOST decides (see rest.assertExotelHost)
+    this.allowCustomHost = allowCustomHost; // undefined: the global --allow-custom-host flag decides (see rest.assertExotelHost)
     this.sessionId = null;
     this.nextId = 1;
     this.initialized = false;
