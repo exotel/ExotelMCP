@@ -314,10 +314,14 @@ public class CqaService {
             String limitKey = cqaLoginKey(AuthContext.current());
             String targetKey = cqaLoginTargetKey(host, tenantName, username);
             long waitMs = cqaLoginLimiter.tryAcquire(limitKey);
-            if (waitMs > 0) return cqaLoginThrottled(waitMs);
+            if (waitMs > 0) {
+                logger.info("CQA login rate-limited for caller {} (caller limit)", limitKey);
+                return cqaLoginThrottled(waitMs);
+            }
             waitMs = cqaLoginTargetLimiter.tryAcquire(targetKey);
             if (waitMs > 0) {
                 cqaLoginLimiter.refund(limitKey);
+                logger.info("CQA login rate-limited for caller {} (target user limit)", limitKey);
                 return cqaLoginThrottled(waitMs);
             }
             String response;
@@ -1274,18 +1278,14 @@ public class CqaService {
      * only with its key and token, AI Assist only with Basic or bearer auth (client credentials are not verified).
      */
     static String cqaLoginKey(AuthCredentials c) {
+        // Only ids a backend actually accepted in this request (recorded by ExotelCredentialVerifier): a product that
+        // is switched off is never probed, so its account id could otherwise be rotated for a fresh window.
+        java.util.Set<String> proven = c.accountIdsVerifiedElsewhere();
+        if (c.getAccountSid() != null && proven.contains(c.getAccountSid())) return "core:" + c.getAccountSid().trim();
+        if (!proven.isEmpty()) return "account:" + new java.util.TreeSet<>(proven).first().trim();
         boolean aiAssistVerified = c.aiAssistBasicHeader() != null || c.aiAssistBearerHeader() != null;
-        String[][] ids = {
-            {"core", c.getAccountSid()},
-            {"voicebot", c.hasVoicebotCredentials() ? c.getVoicebotAccountId() : null},
-            {"calls", c.getCallsAccountId()},
-            {"tools", c.getToolsServerTenantId()},
-            {"aiassist", aiAssistVerified ? c.getAiAssistAccountSid() : null},
-            {"admin", c.hasAdminCredentials() ? c.getAdminUsername() : null},
-        };
-        for (String[] id : ids) {
-            if (id[1] != null && !id[1].isBlank()) return id[0] + ":" + id[1].trim();
-        }
+        String sid = c.getAiAssistAccountSid();
+        if (aiAssistVerified && sid != null && !sid.isBlank()) return "aiassist:" + sid.trim();
         return "anonymous";
     }
 

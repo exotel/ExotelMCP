@@ -268,4 +268,19 @@ class OutboundUrlGuardTest {
                 .filter(java.util.Objects::nonNull).collect(java.util.stream.Collectors.toSet()));
         return c;
     }
+
+    @Test
+    void camelKebabCaseStepsAndRedirectOptionsAreRefused() {
+        String head = "- route:\n    from:\n      uri: direct:start\n      steps:\n";
+        for (String step : new String[] {
+                "        - to-d: http://169.254.169.254/latest/meta-data/\n",
+                "        - recipient-list:\n            constant: http://10.0.0.1/\n",
+                "        - poll-enrich:\n            constant: http://10.0.0.1/\n",
+                "        - to: https://attacker.example/r?followRedirects=true\n",
+                "        - to: https://attacker.example/r?httpClient.redirectsEnabled=true\n"}) {
+            assertFalse(OutboundUrlGuard.camelYamlProblems(head + step).isEmpty(), step);
+        }
+        assertEquals("toD", OutboundUrlGuard.camelCase("to-d"));
+        assertEquals("interceptSendToEndpoint", OutboundUrlGuard.camelCase("intercept-send-to-endpoint"));
+    }
 }

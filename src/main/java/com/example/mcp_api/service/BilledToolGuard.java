@@ -3,6 +3,8 @@ package com.example.mcp_api.service;
 import com.example.mcp_api.auth.AuthContext;
 import com.example.mcp_api.auth.AuthCredentials;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import com.fasterxml.jackson.databind.SerializationFeature;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
@@ -40,6 +42,8 @@ import java.util.function.LongSupplier;
  */
 @Component
 public class BilledToolGuard {
+
+    private static final Logger logger = LoggerFactory.getLogger(BilledToolGuard.class);
 
     /** Tools that bill the account or ring a real phone. */
     public static final Set<String> BILLED_TOOLS = Set.of(
@@ -198,7 +202,24 @@ public class BilledToolGuard {
         return begin(callerId(AuthContext.current()), toolName, arguments);
     }
 
-    public synchronized Decision begin(String caller, String toolName, Map<String, Object> arguments) {
+    public Decision begin(String caller, String toolName, Map<String, Object> arguments) {
+        Decision d = decide(caller, toolName, arguments);
+        // Every refusal or replay is a support question later ("my SMS was not sent"): one line, no arguments.
+        if (!d.proceed()) logger.info("Billed tool {} not run for {}: {}", toolName, caller, refusalReason(d));
+        return d;
+    }
+
+    static String refusalReason(Decision d) {
+        if (!d.isError()) return "key_replay";
+        String r = String.valueOf(d.response());
+        if (r.contains("may have been sent")) return "key_maybe_sent";
+        if (r.contains("is still running")) return "inflight";
+        if (r.contains(" s ago")) return "duplicate_window";
+        if (r.contains("different request")) return "key_reused";
+        return "invalid_key";
+    }
+
+    private synchronized Decision decide(String caller, String toolName, Map<String, Object> arguments) {
         long now = clock.getAsLong();
         prune(now);
         Object rawKey = arguments == null ? null : arguments.get(KEY_PARAM);
@@ -270,7 +291,9 @@ public class BilledToolGuard {
         String t = result.strip();
         boolean errorShaped = t.startsWith("Error") || t.startsWith("Missing ") || t.startsWith("Unknown tool")
                 || onlyMessageField(t);
-        if (!errorShaped && !NOT_SENT_TEXT.matcher(t).find()) return Outcome.SENT;
+        // A result that is not an error (e.g. a placed bot call whose StartStream got 409) was sent, whatever text
+        // it carries: only error-shaped answers can be NOT_SENT (VO-6436 review C1).
+        if (!errorShaped) return Outcome.SENT;
         if (MAYBE_SENT_TEXT.matcher(t).find()) return Outcome.MAYBE_SENT;
         String text = onlyMessageField(t) ? messageField(t) : t;
         if (NOT_SENT_TEXT.matcher(text).find() || PRE_SEND_TEXT.matcher(text).find()) return Outcome.NOT_SENT;
@@ -301,6 +324,7 @@ public class BilledToolGuard {
             inFlight.computeIfPresent(fingerprint, (k, n) -> n > 1 ? n - 1 : null);
             if (outcome != Outcome.NOT_SENT) remember(byFingerprint, fingerprint, now);
         }
+        if (outcome == Outcome.MAYBE_SENT) logger.warn("Billed tool call ended in an error that may have sent it; retries are blocked");
         if (entryKey == null) return;
         Entry entry = byKey.get(entryKey);
         if (entry == null) return; // evicted meanwhile

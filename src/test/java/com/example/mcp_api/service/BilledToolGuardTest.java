@@ -237,4 +237,29 @@ class BilledToolGuardTest {
         }
         assertFalse(BilledToolGuard.isBilled("exotel_voice_get_single_call_details"));
     }
+
+    @Test
+    void aPlacedCallOrSentMessageIsSentWhateverTextItCarries() throws Exception {
+        // review C1: a dialled bot call whose StartStream or events read then got a 4xx is still a placed call.
+        for (String result : new String[] {
+                "{\"legSid\":\"abc123\",\"answered\":true,\"error\":\"Error: Reading the call's events failed (HTTP 403).\"}",
+                "{\"legSid\":\"abc123\",\"startStreamNote\":\"Error: StartStream failed (HTTP 409, already streaming).\"}",
+                "{\"SMSMessage\":{\"Sid\":\"s1\",\"Body\":\"Nothing was sent to you yet\"}}"}) {
+            assertEquals(BilledToolGuard.Outcome.SENT, BilledToolGuard.classify(result, false), result);
+        }
+        String quoted = ExotelService.messageJson("bad \"From\" value: Client error: HTTP 400");
+        assertEquals("bad \"From\" value: Client error: HTTP 400",
+                new com.fasterxml.jackson.databind.ObjectMapper().readTree(quoted).path("message").asText(), "valid JSON");
+        assertEquals(BilledToolGuard.Outcome.NOT_SENT, BilledToolGuard.classify(quoted, false));
+    }
+
+    @Test
+    void refusalsCarryAReasonForTheLog() {
+        BilledToolGuard.Decision first = guard.begin("acct:A", "exotel_sms_send_single", sms("+919999999999", null));
+        assertEquals("inflight", BilledToolGuard.refusalReason(
+                guard.begin("acct:A", "exotel_sms_send_single", sms("+919999999999", null))));
+        first.complete("{\"SMSMessage\":{\"Sid\":\"s1\"}}");
+        assertEquals("duplicate_window", BilledToolGuard.refusalReason(
+                guard.begin("acct:A", "exotel_sms_send_single", sms("+919999999999", null))));
+    }
 }

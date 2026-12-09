@@ -140,7 +140,7 @@ public class ExotelService {
             return response;
         } catch (Exception e) {
             logger.error("Error sending SMS", e);
-            return "{\"message\":\"" + e.getMessage() + "\"}";
+            return messageJson(e.getMessage());
         }
     }
     
@@ -169,7 +169,7 @@ public class ExotelService {
             return response;
         } catch (Exception e) {
             logger.error("Error sending voice call", e);
-            return "{\"message\":\"" + e.getMessage() + "\"}";
+            return messageJson(e.getMessage());
         }
     }
     
@@ -197,7 +197,7 @@ public class ExotelService {
             return response;
         } catch (Exception e) {
             logger.error("Error connecting call", e);
-            return "{\"message\":\"" + e.getMessage() + "\"}";
+            return messageJson(e.getMessage());
         }
     }
     
@@ -234,7 +234,7 @@ public class ExotelService {
             return response;
         } catch (Exception e) {
             logger.error("Error sending bulk SMS", e);
-            return "{\"message\":\"" + e.getMessage() + "\"}";
+            return messageJson(e.getMessage());
         }
     }
     
@@ -281,7 +281,7 @@ public class ExotelService {
             return response;
         } catch (Exception e) {
             logger.error("Error sending dynamic bulk SMS", e);
-            return "{\"message\":\"" + e.getMessage() + "\"}";
+            return messageJson(e.getMessage());
         }
     }
     
@@ -316,7 +316,7 @@ public class ExotelService {
             return response;
         } catch (Exception e) {
             logger.error("Error connecting call flow", e);
-            return "{\"message\":\"" + e.getMessage() + "\"}";
+            return messageJson(e.getMessage());
         }
     }
     
@@ -728,6 +728,12 @@ public class ExotelService {
                 + (lastException == null ? "unknown error" : LogRedact.digits(String.valueOf(lastException.getMessage()))), lastException);
     }
     
+    /** {"message": text} built by Jackson: an exception text holding quotes must still be valid JSON (VO-6436 review). */
+    static String messageJson(String text) {
+        return com.fasterxml.jackson.databind.node.JsonNodeFactory.instance.objectNode()
+                .put("message", String.valueOf(text)).toString();
+    }
+
     /**
      * GET: retry network errors, timeouts and 5xx. POST (creates calls, sends SMS): retry only when the request
      * certainly never reached Exotel (connection refused, connect timeout, no pooled connection); a reset, read

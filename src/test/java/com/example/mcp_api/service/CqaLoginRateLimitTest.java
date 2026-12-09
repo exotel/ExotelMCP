@@ -80,18 +80,23 @@ class CqaLoginRateLimitTest {
     }
 
     @Test
-    void keyIsTheCallersVerifiedAccountNotALoneVoicebotAccountId() {
-        assertEquals("core:acme1", CqaService.cqaLoginKey(AuthCredentials.parse(
-                "{\"token\":\"a2V5OnRvaw==\",\"account_sid\":\"acme1\",\"voicebot_account_id\":\"other\",\"cqa_account_id\":\"c1\"}")));
+    void keyIsAnAccountTheVerifierProvedNeverARotatableId() {
+        AuthCredentials core = AuthCredentials.parse(
+                "{\"token\":\"a2V5OnRvaw==\",\"account_sid\":\"acme1\",\"voicebot_account_id\":\"other\",\"cqa_account_id\":\"c1\"}");
+        core.setProvenAccountIds(java.util.Set.of("acme1"));
+        assertEquals("core:acme1", CqaService.cqaLoginKey(core));
         assertEquals("anonymous", CqaService.cqaLoginKey(AuthCredentials.parse(
                 "{\"voicebot_account_id\":\"other\",\"cqa_api_key\":\"k\",\"cqa_account_id\":\"c1\"}")),
                 "CQA credentials are never verified, so cqa_account_id is not an identity");
-        assertEquals("tools:t1", CqaService.cqaLoginKey(AuthCredentials.parse(
-                "{\"cqa_api_key\":\"k\",\"cqa_account_id\":\"c1\",\"tools_server_api_key\":\"k\","
-                        + "\"tools_server_api_token\":\"t\",\"tools_server_tenant_id\":\"t1\"}")),
-                "a verified set ranks ahead of any rotatable cqa_account_id");
-        assertEquals("voicebot:vb1", CqaService.cqaLoginKey(AuthCredentials.parse(
-                "{\"voicebot_api_key\":\"k\",\"voicebot_api_token\":\"t\",\"voicebot_account_id\":\"vb1\"}")));
+        // VoiceBot switched off: the voicebot set was never probed, so its account id is not a key (review I2).
+        AuthCredentials rotated = AuthCredentials.parse("{\"calls_api_key\":\"k\",\"calls_api_token\":\"t\",\"calls_account_id\":\"acme2\","
+                + "\"voicebot_api_key\":\"k\",\"voicebot_api_token\":\"t\",\"voicebot_account_id\":\"random-1\"}");
+        rotated.setProvenAccountIds(java.util.Set.of("acme2"));
+        assertEquals("account:acme2", CqaService.cqaLoginKey(rotated));
+        AuthCredentials vb = AuthCredentials.parse(
+                "{\"voicebot_api_key\":\"k\",\"voicebot_api_token\":\"t\",\"voicebot_account_id\":\"vb1\"}");
+        vb.setProvenAccountIds(java.util.Set.of("vb1"));
+        assertEquals("account:vb1", CqaService.cqaLoginKey(vb));
     }
 
     @Test
@@ -99,7 +104,9 @@ class CqaLoginRateLimitTest {
         String header = "{\"token\":\"a2V5OnRvaw==\",\"account_sid\":\"acme1\",\"cqa_host\":\"https://cqa-console.in.exotel.com\"}";
         MockHttpServletRequest request = new MockHttpServletRequest("POST", "/mcp");
         request.addHeader("Authorization", header);
-        request.setAttribute(AuthCredentials.REQUEST_ATTRIBUTE, AuthCredentials.parse(header));
+        AuthCredentials verified = AuthCredentials.parse(header);
+        verified.setProvenAccountIds(java.util.Set.of("acme1")); // as the verifier leaves it
+        request.setAttribute(AuthCredentials.REQUEST_ATTRIBUTE, verified);
         RequestContextHolder.setRequestAttributes(new ServletRequestAttributes(request));
 
         CqaService cqa = new CqaService();
@@ -124,7 +131,9 @@ class CqaLoginRateLimitTest {
         String header = "{\"token\":\"a2V5OnRvaw==\",\"account_sid\":\"acme1\",\"cqa_host\":\"https://cqa-console.in.exotel.com\"}";
         MockHttpServletRequest request = new MockHttpServletRequest("POST", "/mcp");
         request.addHeader("Authorization", header);
-        request.setAttribute(AuthCredentials.REQUEST_ATTRIBUTE, AuthCredentials.parse(header));
+        AuthCredentials verified = AuthCredentials.parse(header);
+        verified.setProvenAccountIds(java.util.Set.of("acme1")); // as the verifier leaves it
+        request.setAttribute(AuthCredentials.REQUEST_ATTRIBUTE, verified);
         RequestContextHolder.setRequestAttributes(new ServletRequestAttributes(request));
 
         CqaService cqa = new CqaService();

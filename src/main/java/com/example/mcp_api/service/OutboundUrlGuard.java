@@ -324,6 +324,10 @@ public final class OutboundUrlGuard {
     static final Set<String> CAMEL_ENDPOINT_STEPS = Set.of(
             "to", "toD", "enrich", "pollEnrich", "wireTap", "from", "poll", "interceptSendToEndpoint");
     /** Steps that compute their endpoint at runtime from an expression. */
+    static String camelCase(String key) {
+        return Pattern.compile("-([a-zA-Z])").matcher(key).replaceAll(m -> m.group(1).toUpperCase(Locale.ROOT));
+    }
+
     static final Set<String> CAMEL_DYNAMIC_STEPS = Set.of("recipientList", "routingSlip", "dynamicRouter", "serviceCall");
     /**
      * Keys that run code, load classes or beans, or define new endpoints: scripting languages, bean/method/ref
@@ -337,7 +341,8 @@ public final class OutboundUrlGuard {
             "unmarshaltype", "unmarshaltypename", "allowunmarshalltype", "objectmapper", "moduleclassnames", "modulerefs");
     private static final Pattern PROXY_OPTION = Pattern.compile("(?i)(^|[?&])[a-z]*proxy[a-z]*=");
     /** Endpoint options that replace the target URL, set a client configurer or reference a bean (#name, #class:...). */
-    private static final Pattern UNSAFE_OPTION = Pattern.compile("(?i)((^|[?&])(httpuri|[a-z]*configurer)=|=(#|%23))");
+    private static final Pattern UNSAFE_OPTION = Pattern.compile(
+            "(?i)((^|[?&])(httpuri|[a-z]*configurer|[a-z.]*redirect[a-z]*)=|=(#|%23))");
     /** Simple-language functions that reach the Camel context, beans, classes, properties or the environment. */
     private static final Pattern UNSAFE_SIMPLE = Pattern.compile(
             "(?i)\\$\\{\\s*(camelContext|camelId|exchange(?![a-z])|bean:|ref:|type:|properties(Exist)?:|sys[.:]|sysenv[.:]|env[.:])"
@@ -374,7 +379,8 @@ public final class OutboundUrlGuard {
         }
         if (node instanceof Map<?, ?> map) {
             for (Map.Entry<?, ?> e : map.entrySet()) {
-                String k = String.valueOf(e.getKey());
+                // Camel's YAML DSL also accepts kebab-case (to-d, poll-enrich, recipient-list ...): check the camelCase form.
+                String k = camelCase(String.valueOf(e.getKey()));
                 String lower = k.toLowerCase(Locale.ROOT);
                 Object v = e.getValue();
                 camelText(k, out);
