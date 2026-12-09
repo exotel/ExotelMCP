@@ -85,6 +85,9 @@ public class BilledToolGuard {
                     + "|socket|i/o error|unexpected end|premature|tool execution failed)");
     private static final java.util.regex.Pattern NOT_SENT_TEXT = java.util.regex.Pattern.compile(
             "(?i)(nothing was sent|client error: http 4\\d\\d|\\(http 4\\d\\d|^error 4\\d\\d\\b)");
+    /** Answers given before any request leaves this server (missing or malformed arguments, missing credentials). */
+    private static final java.util.regex.Pattern PRE_SEND_TEXT = java.util.regex.Pattern.compile(
+            "(?i)(^missing |^unknown tool|^error: [\\w .\\[\\]-]{1,60} (is|are) required\\b)");
 
     private static final class Entry {
         final String fingerprint;
@@ -258,7 +261,8 @@ public class BilledToolGuard {
      * How a billed tool call ended, from its result text. NOT_SENT only for answers this server or Exotel give before
      * anything is accepted: the server's own "Error..." / "Missing ..." / "Unknown tool" answers, a JSON object
      * holding only "message" (the send tools' local validation and error form), "Nothing was sent", or an Exotel 4xx.
-     * MAYBE_SENT for timeouts, 5xx, I/O errors and exceptions. Everything else is SENT.
+     * MAYBE_SENT for timeouts, 5xx, I/O errors, exceptions and any other error, since an unknown failure may have
+     * come after the request was written (VO-6436 review). Everything else is SENT.
      */
     public static Outcome classify(String result, boolean threw) {
         if (threw) return Outcome.MAYBE_SENT;
@@ -268,7 +272,17 @@ public class BilledToolGuard {
                 || onlyMessageField(t);
         if (!errorShaped && !NOT_SENT_TEXT.matcher(t).find()) return Outcome.SENT;
         if (MAYBE_SENT_TEXT.matcher(t).find()) return Outcome.MAYBE_SENT;
-        return Outcome.NOT_SENT;
+        String text = onlyMessageField(t) ? messageField(t) : t;
+        if (NOT_SENT_TEXT.matcher(text).find() || PRE_SEND_TEXT.matcher(text).find()) return Outcome.NOT_SENT;
+        return Outcome.MAYBE_SENT;
+    }
+
+    private static String messageField(String t) {
+        try {
+            return CANONICAL.readTree(t).path("message").asText("");
+        } catch (Exception e) {
+            return t;
+        }
     }
 
     private static boolean onlyMessageField(String t) {

@@ -723,7 +723,9 @@ public class ExotelService {
             }
         }
         
-        throw new RuntimeException("Request failed after " + maxAttempts + " attempts", lastException);
+        // Keep the cause in the text: callers (and BilledToolGuard.classify) only see the message.
+        throw new RuntimeException("Request failed after " + maxAttempts + " attempts: "
+                + (lastException == null ? "unknown error" : LogRedact.digits(String.valueOf(lastException.getMessage()))), lastException);
     }
     
     /**
@@ -847,8 +849,9 @@ public class ExotelService {
             // Check for HTTP errors
             if (statusCode >= 400) {
                 // The query string can carry a searched phone number; keep it out of errors and logs (VO-6235)
-                String errorMessage = String.format("HTTP %d %s for %s %s", 
-                                                   statusCode, reasonPhrase, method, url.split("\\?", 2)[0]);
+                // The path can carry one too (Numbers/{number}): mask digit runs (VO-6436 review).
+                String errorMessage = String.format("HTTP %d %s for %s %s",
+                                                   statusCode, reasonPhrase, method, LogRedact.digits(url.split("\\?", 2)[0]));
                 if (statusCode >= 500) {
                     throw new RuntimeException("Server error: " + errorMessage);
                 } else {

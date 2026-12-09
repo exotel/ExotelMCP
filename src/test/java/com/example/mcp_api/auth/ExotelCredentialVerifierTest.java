@@ -253,6 +253,26 @@ class ExotelCredentialVerifierTest {
     }
 
     @Test
+    void provenAccountsAreOnlyThoseABackendAcceptedAndVoicebotSwitchedOffProvesNothing() {
+        // VoiceBot switched off, Tools Server on: voicebot_account_id is never probed, so it proves nothing.
+        ExotelCredentialVerifier v = new ExotelCredentialVerifier("https://api.exotel.com", "https://api.in.exotel.com",
+                "", "", "https://tools-server-prod.mum1.exotel.com", "https://ai.uat.exotel.com/assist",
+                (url, headers) -> ProbeResponse.json(200), now::get);
+        AuthCredentials c = AuthCredentials.parse(CORE.replace("}",
+                ",\"voicebot_api_key\":\"vk\",\"voicebot_api_token\":\"vt\",\"voicebot_account_id\":\"victim\"}"));
+        assertEquals(Outcome.VALID, v.verify(c).outcome(), "core credentials still log in");
+        assertEquals(java.util.Set.of("acme1"), c.accountIdsVerifiedElsewhere());
+        assertEquals("victim", c.effectiveToolsServerTenantId());
+        assertFalse(c.accountIdsVerifiedElsewhere().contains(c.effectiveToolsServerTenantId()),
+                "so every Tools Server tool refuses the victim tenant");
+
+        AuthCredentials calls = AuthCredentials.parse("{\"calls_api_key\":\"k\",\"calls_api_token\":\"t\",\"calls_account_id\":\"acme2\","
+                + "\"tools_server_api_key\":\"tk\",\"tools_server_tenant_id\":\"acme2\"}");
+        assertEquals(Outcome.VALID, verifierReturning(200).verify(calls).outcome(), "calls_account_id is a proven account too");
+        assertTrue(calls.accountIdsVerifiedElsewhere().contains("acme2"));
+    }
+
+    @Test
     void toolsServerAloneCannotLogIn() {
         // The Tools Server takes any tenant with any valid key (Wiz, VO-6436 Appendix F), so it vouches for nobody.
         ExotelCredentialVerifier v = verifierReturning(200);

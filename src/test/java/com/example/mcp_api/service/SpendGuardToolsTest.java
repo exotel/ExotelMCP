@@ -41,7 +41,7 @@ class SpendGuardToolsTest {
     void bind() {
         MockHttpServletRequest request = new MockHttpServletRequest("POST", "/mcp");
         request.addHeader("Authorization", HEADER);
-        request.setAttribute(AuthCredentials.REQUEST_ATTRIBUTE, AuthCredentials.parse(HEADER));
+        request.setAttribute(AuthCredentials.REQUEST_ATTRIBUTE, proven(AuthCredentials.parse(HEADER)));
         RequestContextHolder.setRequestAttributes(new ServletRequestAttributes(request));
     }
 
@@ -173,5 +173,12 @@ class SpendGuardToolsTest {
         assertTrue(service.deleteVoiceBot(ID, true).contains("deleted successfully"));
         verify(rest).exchange(eq("https://voicebot.in.exotel.com/voicebot/api/v2/accounts/vb1/voicebots/" + ID),
                 eq(HttpMethod.DELETE), any(HttpEntity.class), eq(String.class));
+    }
+
+    /** As ExotelCredentialVerifier leaves it after a VALID login: the header's own account ids are proven. */
+    private static AuthCredentials proven(AuthCredentials c) {
+        c.setProvenAccountIds(java.util.stream.Stream.of(c.getAccountSid(), c.getCallsAccountId(), c.getVoicebotAccountId())
+                .filter(java.util.Objects::nonNull).collect(java.util.stream.Collectors.toSet()));
+        return c;
     }
 }

@@ -374,6 +374,7 @@ public class ExotelCredentialVerifier {
         Attempt attempt = new Attempt(client);
         Result unavailable = null;
         boolean anyVerified = false;
+        java.util.Set<String> proven = new java.util.LinkedHashSet<>();
         List<String> unverifiable = new ArrayList<>();
         List<String> switchedOff = new ArrayList<>();
         try {
@@ -401,7 +402,11 @@ public class ExotelCredentialVerifier {
                         }
                     }
                     // The Tools Server cannot vouch for a caller: it does not tie keys to tenants (Wiz, VO-6436 App. F).
-                    case VALID -> anyVerified |= set != CredentialSet.TOOLS_SERVER;
+                    case VALID -> {
+                        anyVerified |= set != CredentialSet.TOOLS_SERVER;
+                        String id = provenAccountId(set, creds);
+                        if (id != null) proven.add(id);
+                    }
                     case THROTTLED -> throw new IllegalStateException("a probe never returns THROTTLED");
                 }
             }
@@ -422,6 +427,11 @@ public class ExotelCredentialVerifier {
             return rejected(String.join("; ", unverifiable) + " cannot be used alone because Exotel offers no safe way to "
                     + "verify them. Add a verifiable set such as token + account_sid.");
         }
+        if (present.contains(CredentialSet.TOOLS_SERVER) && !toolsServerBases.isEmpty()
+                && !proven.contains(creds.effectiveToolsServerTenantId())) {
+            return rejected(TENANT_NOT_OWN);
+        }
+        creds.setProvenAccountIds(proven);
         return Result.VALID;
     }
 
@@ -431,14 +441,30 @@ public class ExotelCredentialVerifier {
      */
     private String toolsServerTenantProblem(AuthCredentials creds, List<CredentialSet> present) {
         if (!present.contains(CredentialSet.TOOLS_SERVER) || toolsServerBases.isEmpty()) return null;
-        java.util.Set<String> verified = new java.util.LinkedHashSet<>();
-        if (creds.hasCoreExotelCredentials()) verified.add(creds.getAccountSid());
+        // Early refusal before any probe; the final check after probing uses only the ids actually accepted.
+        java.util.Set<String> candidates = new java.util.LinkedHashSet<>();
+        if (creds.hasCoreExotelCredentials()) candidates.add(creds.getAccountSid());
+        if (creds.hasCallsCredentials()) candidates.add(creds.getCallsAccountId());
         // voicebot_account_id counts only when the VoiceBot API checks it in this request (product switched on).
-        if (!voicebotBases.isEmpty() && creds.hasVoicebotCredentials()) verified.add(creds.getVoicebotAccountId());
-        if (verified.contains(creds.effectiveToolsServerTenantId())) return null;
-        return "Tools Server credentials need the tenant to be your own account: tools_server_tenant_id (or "
-                + "voicebot_account_id) must equal the account_sid of token + account_sid, or the voicebot_account_id "
-                + "of a complete voicebot_* set, in the same header.";
+        if (!voicebotBases.isEmpty() && (creds.hasVoicebotCredentials() || creds.isComplete(CredentialSet.ADMIN))) {
+            candidates.add(creds.getVoicebotAccountId());
+        }
+        return candidates.contains(creds.effectiveToolsServerTenantId()) ? null : TENANT_NOT_OWN;
+    }
+
+    static final String TENANT_NOT_OWN = "Tools Server credentials need the tenant to be your own account: "
+            + "tools_server_tenant_id (or voicebot_account_id) must equal an account verified in the same header "
+            + "(the account_sid of token + account_sid, the calls_account_id of calls_*, or the voicebot_account_id of "
+            + "voicebot_* or admin_*).";
+
+    /** The account id a VALID probe of this set proves (the backend ties the key to that account), or null. */
+    private static String provenAccountId(CredentialSet set, AuthCredentials c) {
+        return switch (set) {
+            case CORE -> c.getAccountSid();
+            case CALLS -> c.getCallsAccountId();
+            case VOICEBOT, ADMIN -> c.getVoicebotAccountId();
+            default -> null;
+        };
     }
 
     /** Test entry point with a fixed client key; production calls {@link #verify(AuthCredentials, String)}. */

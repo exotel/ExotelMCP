@@ -49,4 +49,11 @@ class LogRedactTest {
         assertTrue(LogRedact.snippet(longBody).length() <= 201);
         assertEquals("", LogRedact.snippet("  "));
     }
+
+    @org.junit.jupiter.api.Test
+    void urlMasksNumbersInThePathToo() {
+        String u = LogRedact.url("https://api.exotel.com/v1/Accounts/x/Numbers/+919876543210?a=1");
+        org.junit.jupiter.api.Assertions.assertFalse(u.contains("9876543210"), u);
+        org.junit.jupiter.api.Assertions.assertTrue(u.endsWith("?[redacted]"), u);
+    }
 }

@@ -31,7 +31,7 @@ class OutboundUrlGuardTest {
     private static void bind(String header) {
         MockHttpServletRequest request = new MockHttpServletRequest("POST", "/mcp");
         request.addHeader("Authorization", header);
-        request.setAttribute(AuthCredentials.REQUEST_ATTRIBUTE, AuthCredentials.parse(header));
+        request.setAttribute(AuthCredentials.REQUEST_ATTRIBUTE, proven(AuthCredentials.parse(header)));
         RequestContextHolder.setRequestAttributes(new ServletRequestAttributes(request));
     }
 
@@ -260,5 +260,12 @@ class OutboundUrlGuardTest {
         out = cqa.cqaIngestBatch("[{\"external_interaction_id\":\"a\",\"audio_url\":\"https://example.com/a.wav\"},"
                 + "{\"external_interaction_id\":\"b\",\"transcript_url\":\"https://169.254.169.254/\"}]", false);
         assertTrue(String.valueOf(out.get("message")).startsWith("interactionsJson[1].transcript_url points at"), out.toString());
+    }
+
+    /** As ExotelCredentialVerifier leaves it after a VALID login: the header's own account ids are proven. */
+    private static AuthCredentials proven(AuthCredentials c) {
+        c.setProvenAccountIds(java.util.stream.Stream.of(c.getAccountSid(), c.getCallsAccountId(), c.getVoicebotAccountId())
+                .filter(java.util.Objects::nonNull).collect(java.util.stream.Collectors.toSet()));
+        return c;
     }
 }

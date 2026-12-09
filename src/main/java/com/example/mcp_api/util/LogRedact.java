@@ -43,7 +43,8 @@ public final class LogRedact {
         int h = url.indexOf('#');
         if (q >= 0) cut = q;
         if (h >= 0 && h < cut) cut = h;
-        return url.substring(0, cut) + (cut < url.length() ? "?[redacted]" : "");
+        // The path can carry a number too (Numbers/{number}).
+        return digits(url.substring(0, cut)) + (cut < url.length() ? "?[redacted]" : "");
     }
 
     /** Size of an upstream body for an INFO/WARN/ERROR line, in place of the body itself. */

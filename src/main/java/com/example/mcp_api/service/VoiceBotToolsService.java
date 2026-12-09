@@ -131,6 +131,34 @@ public class VoiceBotToolsService {
         return tenant != null && creds.accountIdsVerifiedElsewhere().contains(tenant) ? null : TENANT_NOT_OWN;
     }
 
+    /**
+     * Code tools (type python) run in-process on the Tools Server (Wiz, VO-6436 App. F). This server never creates,
+     * changes, tests or switches on one; they can still be read, listed and switched off.
+     */
+    static String existingToolTypeProblem(String type) {
+        if (type == null || type.isBlank()) {
+            return "Error: could not read this tool's type, so nothing was sent. Check the toolId with exotel_tools_server_tool_get.";
+        }
+        return "python".equalsIgnoreCase(type.trim())
+                ? "Error: this is a code (python) tool. Code tools cannot be changed, tested or switched on through this "
+                        + "server; use an OpenAPI tool instead. Nothing was sent."
+                : null;
+    }
+
+    /** The tool's type from a Tools Server GET (response.data.type, data.type or type), or "" when absent. */
+    static String toolTypeOf(JsonNode body) {
+        for (JsonNode n : new JsonNode[] {body.path("response").path("data"), body.path("data"), body}) {
+            if (n.path("type").isTextual()) return n.path("type").asText();
+        }
+        return "";
+    }
+
+    private String codeToolProblem(String toolId) throws Exception {
+        String url = getBaseUrl() + "/tools/api/v1/tenants/" + getTenantId() + "/tools/" + toolId;
+        ResponseEntity<String> r = restTemplate.exchange(url, HttpMethod.GET, new HttpEntity<>(jsonHeaders()), String.class);
+        return existingToolTypeProblem(toolTypeOf(objectMapper.readTree(r.getBody() == null ? "{}" : r.getBody())));
+    }
+
     /** Only OpenAPI tools: other Tools Server types run code in-process (Wiz, VO-6436 App. F). */
     static String toolTypeProblem(String type) {
         return "openapi".equalsIgnoreCase(type == null ? "" : type.trim()) ? null
@@ -324,6 +352,10 @@ public class VoiceBotToolsService {
                 payload.put("current_version_id", currentVersionId);
             }
             if (payload.isEmpty()) return "Error: provide at least status or currentVersionId to update";
+            // Switching a tool off is always allowed; switching on or changing its version is not for code tools.
+            if (payload.has("current_version_id") || "active".equals(payload.path("status").asText())) {
+                String codeErr = codeToolProblem(toolId); if (codeErr != null) return codeErr;
+            }
 
             String url = getBaseUrl() + "/tools/api/v1/tenants/" + getTenantId() + "/tools/" + toolId;
             HttpEntity<String> entity = new HttpEntity<>(objectMapper.writeValueAsString(payload), jsonHeaders());
@@ -398,6 +430,7 @@ public class VoiceBotToolsService {
             catch (Exception e) { return "Error: definitionJson is not valid JSON — " + e.getMessage(); }
             List<String> urlProblems = OutboundUrlGuard.openApiServerProblems(definitionNode);
             if (!urlProblems.isEmpty()) return "Error: " + String.join("; ", urlProblems);
+            String codeErr = codeToolProblem(toolId); if (codeErr != null) return codeErr;
 
             ObjectNode payload = objectMapper.createObjectNode();
             payload.set("definition", definitionNode);
@@ -429,6 +462,8 @@ public class VoiceBotToolsService {
             JsonNode testInputs;
             try { testInputs = objectMapper.readTree(testInputsJson); }
             catch (Exception e) { return "Error: testInputsJson is not valid JSON — " + e.getMessage(); }
+
+            String codeErr = codeToolProblem(toolId); if (codeErr != null) return codeErr;
 
             ObjectNode payload = objectMapper.createObjectNode();
             payload.set("test_inputs", testInputs);

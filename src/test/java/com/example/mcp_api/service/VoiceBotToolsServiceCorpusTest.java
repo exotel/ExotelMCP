@@ -36,15 +36,31 @@ class VoiceBotToolsServiceCorpusTest {
     }
 
     @Test
-    void toolsServerTenantMustBeAVerifiedAccount() {
+    void toolsServerTenantMustBeAnAccountTheVerifierProved() {
         com.example.mcp_api.auth.AuthCredentials own = com.example.mcp_api.auth.AuthCredentials.parse(
                 "{\"voicebot_api_key\":\"k\",\"voicebot_api_token\":\"t\",\"voicebot_account_id\":\"acme1\"}");
+        assertNotNull(VoiceBotToolsService.tenantProblem(own), "nothing proven yet (e.g. VoiceBot switched off): refused");
+        own.setProvenAccountIds(java.util.Set.of("acme1"));
         assertNull(VoiceBotToolsService.tenantProblem(own));
-        assertNotNull(VoiceBotToolsService.tenantProblem(com.example.mcp_api.auth.AuthCredentials.parse(
+        com.example.mcp_api.auth.AuthCredentials other = com.example.mcp_api.auth.AuthCredentials.parse(
                 "{\"voicebot_api_key\":\"k\",\"voicebot_api_token\":\"t\",\"voicebot_account_id\":\"acme1\","
-                        + "\"tools_server_tenant_id\":\"victim\"}")));
-        assertNotNull(VoiceBotToolsService.tenantProblem(com.example.mcp_api.auth.AuthCredentials.parse(
-                "{\"tools_server_api_key\":\"k\",\"tools_server_tenant_id\":\"ten1\"}")));
+                        + "\"tools_server_tenant_id\":\"victim\"}");
+        other.setProvenAccountIds(java.util.Set.of("acme1"));
+        assertNotNull(VoiceBotToolsService.tenantProblem(other));
+    }
+
+    @Test
+    void codeToolsCannotBeChangedTestedOrSwitchedOn() throws Exception {
+        com.fasterxml.jackson.databind.ObjectMapper m = new com.fasterxml.jackson.databind.ObjectMapper();
+        assertEquals("python", VoiceBotToolsService.toolTypeOf(m.readTree("{\"response\":{\"data\":{\"type\":\"python\"}}}")));
+        assertEquals("openapi", VoiceBotToolsService.toolTypeOf(m.readTree("{\"data\":{\"type\":\"openapi\"}}")));
+        assertEquals("", VoiceBotToolsService.toolTypeOf(m.readTree("{\"response\":[]}")));
+        assertNotNull(VoiceBotToolsService.existingToolTypeProblem("python"));
+        assertNotNull(VoiceBotToolsService.existingToolTypeProblem(" Python "));
+        assertNotNull(VoiceBotToolsService.existingToolTypeProblem(""), "unknown type: refused, nothing sent");
+        for (String t : new String[] {"openapi", "knowledge_base", "tabular_data"}) {
+            assertNull(VoiceBotToolsService.existingToolTypeProblem(t), t);
+        }
     }
 
     @Test

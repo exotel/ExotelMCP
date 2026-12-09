@@ -77,7 +77,7 @@ class NoServerDefaultCredentialsTest {
     private static void bind(String header) {
         MockHttpServletRequest request = new MockHttpServletRequest("POST", "/mcp");
         request.addHeader("Authorization", header);
-        request.setAttribute(AuthCredentials.REQUEST_ATTRIBUTE, AuthCredentials.parse(header));
+        request.setAttribute(AuthCredentials.REQUEST_ATTRIBUTE, proven(AuthCredentials.parse(header)));
         RequestContextHolder.setRequestAttributes(new ServletRequestAttributes(request));
     }
 
@@ -131,5 +131,12 @@ class NoServerDefaultCredentialsTest {
                 assertFalse(headers.toString().contains(secret), url);
             }
         }
+    }
+
+    /** As ExotelCredentialVerifier leaves it after a VALID login: the header's own account ids are proven. */
+    private static AuthCredentials proven(AuthCredentials c) {
+        c.setProvenAccountIds(java.util.stream.Stream.of(c.getAccountSid(), c.getCallsAccountId(), c.getVoicebotAccountId())
+                .filter(java.util.Objects::nonNull).collect(java.util.stream.Collectors.toSet()));
+        return c;
     }
 }

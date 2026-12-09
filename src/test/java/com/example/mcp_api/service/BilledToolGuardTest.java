@@ -142,7 +142,12 @@ class BilledToolGuardTest {
     void aMaybeSentFailureBlocksItsKeyInsteadOfReplayingTheError() {
         for (String result : new String[] {"{\"message\":\"Server error: HTTP 502 Bad Gateway for POST x\"}",
                 "Error: Read timed out", "Error 503: exotel_voicebot_place_call — upstream service unavailable",
-                "Error: Dial failed (HTTP 504)."}) {
+                "Error: Dial failed (HTTP 504).",
+                // Unknown failures may come after the request was written (VO-6436 review).
+                "{\"message\":\"Request failed after 3 attempts: Read timed out\"}",
+                "{\"message\":\"Request failed after 3 attempts\"}",
+                "{\"message\":\"The target server failed to respond\"}", "{\"message\":\"Connection closed by peer\"}",
+                "Error: null", "{\"message\":\"null\"}", "Error: EOF reached while reading"}) {
             assertEquals(BilledToolGuard.Outcome.MAYBE_SENT, BilledToolGuard.classify(result, false), result);
         }
         assertEquals(BilledToolGuard.Outcome.MAYBE_SENT, BilledToolGuard.classify("anything", true));

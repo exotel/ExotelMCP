@@ -393,14 +393,19 @@ public class AuthCredentials {
     }
 
     /**
-     * Account ids proven by a backend that ties the key to the account: account_sid (core API) and, when the
-     * voicebot_* set is complete, voicebot_account_id (VoiceBot API). Never anything only the Tools Server checked.
+     * Account ids a backend that ties the key to the account actually accepted in this request (core, Calls,
+     * VoiceBot or Admin API), as recorded by ExotelCredentialVerifier. Empty until verified. Never anything only the
+     * Tools Server checked, and never an id whose product was switched off and so not probed.
      */
+    private volatile java.util.Set<String> provenAccountIds = java.util.Set.of();
+
     public java.util.Set<String> accountIdsVerifiedElsewhere() {
-        java.util.Set<String> ids = new java.util.LinkedHashSet<>();
-        if (hasCoreExotelCredentials()) ids.add(accountSid);
-        if (hasVoicebotCredentials() && voicebotAccountId != null) ids.add(voicebotAccountId);
-        return ids;
+        return provenAccountIds;
+    }
+
+    /** Called by ExotelCredentialVerifier once the request's credentials are verified. */
+    public void setProvenAccountIds(java.util.Set<String> ids) {
+        provenAccountIds = ids == null ? java.util.Set.of() : java.util.Set.copyOf(ids);
     }
 
     /** True if the given set has every field it needs. */
