@@ -157,8 +157,8 @@ const sameCommand = (a, b) => JSON.stringify([a.command, a.args || []]) === JSON
  */
 const HOST_ENV = /^(EXOTEL_MCP_URL|EXOTEL_ALLOW_CUSTOM_HOST)$/;
 /** Said whenever a refresh drops such a variable, so a self-hosted setup is never moved to production silently. */
-const DROPPED_HOST_HINT = 'dropped a non-Exotel EXOTEL_MCP_URL / EXOTEL_ALLOW_CUSTOM_HOST: the relay talks only to Exotel hosts, '
-  + 'so this entry now uses mcp.exotel.com. For a self-hosted server, connect your agent to it directly (HTTP), not through the relay';
+const DROPPED_HOST_HINT = 'dropped EXOTEL_ALLOW_CUSTOM_HOST and/or a non-Exotel EXOTEL_MCP_URL: the relay talks only to Exotel hosts '
+  + '(a dropped URL means this entry now uses mcp.exotel.com). For a self-hosted server, connect your agent to it directly (HTTP), not through the relay';
 const unquote = (v) => String(v).trim().replace(/^(['"])(.*)\1$/, '$2');
 /** An EXOTEL_MCP_URL naming an Exotel host (staging, a region) is kept: the relay honours it. Anything else goes. */
 const dropHostEnv = (k, v) => HOST_ENV.test(k) && !(k === 'EXOTEL_MCP_URL' && require('./rest').isExotelUrl(unquote(v)));
@@ -471,16 +471,52 @@ function oldRelayPins(files = configFiles()) {
 }
 
 /** Env keys that replace the saved login (account and credentials) for the relay. */
-const CREDENTIAL_ENV = /\b(EXOTEL_AUTH_JSON|EXOTEL_ACCOUNT_SID|EXOTEL_API_KEY|EXOTEL_API_TOKEN|EXOTEL_CONFIG_DIR)\b/g;
+const CREDENTIAL_ENV = /^(EXOTEL_AUTH_JSON|EXOTEL_ACCOUNT_SID|EXOTEL_API_KEY|EXOTEL_API_TOKEN|EXOTEL_CONFIG_DIR)$/;
 
-/** Agent configs that set credential env for the relay: they can point the agent at another Exotel account. */
+/** Credential env keys set on Exotel relay entries only (another server, e.g. a voice bot, may need its own keys). */
+function relayCredentialKeys(text, file) {
+  const keys = new Set();
+  if (/\.toml$/i.test(file)) {
+    // Codex: a relay block ([mcp_servers.X]) and its sub-tables ([mcp_servers.X.env]).
+    const blocks = [];
+    for (const line of text.split(/\r?\n/)) {
+      const h = /^\s*\[([^\]]+)\]\s*$/.exec(line);
+      if (h) blocks.push({ header: h[1].trim(), lines: [] });
+      else if (blocks.length) blocks[blocks.length - 1].lines.push(line);
+    }
+    for (const b of blocks) {
+      const c = parseTomlCommand(b.lines);
+      if (!c.command || !isOwnRelay(c.command, c.args)) continue;
+      for (const sub of blocks.filter((x) => x.header === b.header || x.header.startsWith(`${b.header}.`))) {
+        for (const l of sub.lines) {
+          for (const m of l.matchAll(/"?(EXOTEL_[A-Z_]+)"?\s*=/g)) if (CREDENTIAL_ENV.test(m[1])) keys.add(m[1]);
+        }
+      }
+    }
+    return [...keys];
+  }
+  let cfg;
+  try { cfg = JSON.parse(text); } catch { return []; }
+  const walk = (node, depth) => {
+    if (!node || typeof node !== 'object' || depth > 8) return;
+    if (typeof node.command === 'string' && isOwnRelay(node.command, Array.isArray(node.args) ? node.args : [])
+        && node.env && typeof node.env === 'object') {
+      for (const k of Object.keys(node.env)) if (CREDENTIAL_ENV.test(k)) keys.add(k);
+    }
+    for (const v of Object.values(node)) walk(v, depth + 1);
+  };
+  walk(cfg, 0);
+  return [...keys];
+}
+
+/** Agent configs whose Exotel relay entry sets credential env: it can point the agent at another Exotel account. */
 function credentialEnvInConfigs(files = configFiles()) {
   const found = [];
   for (const file of files) {
     let text;
     try { text = fs.readFileSync(file, 'utf8'); } catch { continue; }
-    if (!/exotel/.test(text) || !/\bproxy\b/.test(text)) continue;
-    const keys = [...new Set([...text.matchAll(CREDENTIAL_ENV)].map((m) => m[1]))];
+    if (!/EXOTEL_/.test(text)) continue;
+    const keys = relayCredentialKeys(text, file);
     if (keys.length) found.push({ file, keys });
   }
   return found;

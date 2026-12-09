@@ -110,8 +110,8 @@ function proxiedStreamUrl(streamUrl, eventsUrl, token) {
 /** https://host/events → https://host/<token>/events (the token is the first path segment). */
 function withToken(url, token) {
   const u = new URL(url);
-  // Already carries the token (the URL as attached by support): leave it, never /<token>/<token>/….
-  if (u.pathname.split('/')[1] === token) return url;
+  // Already carries the token (the URL as attached by support, or the scaffold's /exotel/events/<token>): leave it.
+  if (u.pathname.split('/')[1] === token || u.pathname === `/exotel/events/${token}`) return url;
   const user = u.username ? `${u.username}${u.password ? `:${u.password}` : ''}@` : '';
   return `${u.protocol}//${user}${u.host}/${token}${u.pathname}${u.search}${u.hash}`;
 }
@@ -153,10 +153,11 @@ function authorize(req, { basicUser, basicPass, token }, upgrade = false) {
  * A refused request is otherwise invisible, and Exotel does not retry a 401: say so on stderr (even with --json),
  * at most once a minute, without the secret itself.
  */
-let last401 = 0;
+const last401 = { post: 0, upgrade: 0 }; // separate limits: a POST notice must not hide a stream refusal
 function note401({ basicUser, token }, now = Date.now(), upgrade = false) {
-  if (now - last401 < 60000) return false;
-  last401 = now;
+  const kind = upgrade ? 'upgrade' : 'post';
+  if (now - last401[kind] < 60000) return false;
+  last401[kind] = now;
   const tokenFile = (() => { try { return path.join(require('./credentials').configDir(), TOKEN_FILE); } catch { return TOKEN_FILE; } })();
   if (upgrade) {
     require('./io').warn('exotel events: refused a WebSocket (stream) connection without the secret path (401; the caller hears silence). '

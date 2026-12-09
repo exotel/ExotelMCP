@@ -492,8 +492,14 @@ test('doctor: agent configs that override the saved login are flagged', () => {
   const a = path.join(dir, 'mcp.json');
   const b = path.join(dir, 'clean.json');
   fs.writeFileSync(a, JSON.stringify({ mcpServers: { exotel: { command: 'exotel', args: ['mcp', 'proxy'], env: { EXOTEL_AUTH_JSON: '{}' } } } }));
-  fs.writeFileSync(b, JSON.stringify({ mcpServers: { exotel: { command: 'exotel', args: ['mcp', 'proxy'] } } }));
-  assert.deepStrictEqual(clients.credentialEnvInConfigs([a, b]), [{ file: a, keys: ['EXOTEL_AUTH_JSON'] }]);
+  // A clean relay next to another server (a voice bot) that needs its own Exotel keys is not flagged.
+  fs.writeFileSync(b, JSON.stringify({ mcpServers: { exotel: { command: 'exotel', args: ['mcp', 'proxy'] },
+    'voice-bot': { command: 'node', args: ['bot.js'], env: { EXOTEL_API_KEY: 'k', EXOTEL_API_TOKEN: 't', EXOTEL_ACCOUNT_SID: 's' } } } }));
+  const t = path.join(dir, 'config.toml');
+  fs.writeFileSync(t, '[mcp_servers.exotel]\ncommand = "npx"\nargs = ["-y", "exotel-cli@0.3.0", "mcp", "proxy"]\n\n[mcp_servers.exotel.env]\nEXOTEL_API_KEY = "k"\n\n[mcp_servers.bot]\ncommand = "node"\nargs = ["b.js"]\n[mcp_servers.bot.env]\nEXOTEL_API_TOKEN = "t"\n');
+  assert.deepStrictEqual(clients.credentialEnvInConfigs([a, b, t]), [{ file: a, keys: ['EXOTEL_AUTH_JSON'] }, { file: t, keys: ['EXOTEL_API_KEY'] }]);
+  const ev = require('../lib/events');
+  assert.strictEqual(ev.withToken('https://h.example/exotel/events/tok123', 'tok123'), 'https://h.example/exotel/events/tok123');
 });
 
 test('init: refreshing an entry that pointed at a self-hosted server says so', () => {
