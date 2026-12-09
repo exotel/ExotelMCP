@@ -48,6 +48,8 @@ class RemoteVoicebotToolsTest {
     private final java.util.concurrent.atomic.AtomicReference<String> rejectedAuth = new java.util.concurrent.atomic.AtomicReference<>();
     /** A JSON-RPC error body the stand-in answers tools/list with, instead of the tools. */
     private final java.util.concurrent.atomic.AtomicReference<String> listRpcError = new java.util.concurrent.atomic.AtomicReference<>();
+    /** A JSON-RPC error body the stand-in answers tools/call with. */
+    private final java.util.concurrent.atomic.AtomicReference<String> callRpcError = new java.util.concurrent.atomic.AtomicReference<>();
 
     private static final String OTHER_HEADER =
             "{\"voicebot_api_key\":\"key2\",\"voicebot_api_token\":\"tok2\",\"voicebot_account_id\":\"acme\"}";
@@ -99,7 +101,8 @@ class RemoteVoicebotToolsTest {
                 }
                 calls.add(request.path("params"));
                 status = callStatus.get();
-                answer = "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"ok\"}],\"isError\":false}}";
+                answer = callRpcError.get() != null ? callRpcError.get()
+                        : "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"ok\"}],\"isError\":false}}";
             }
             byte[] bytes = answer.getBytes(StandardCharsets.UTF_8);
             exchange.getResponseHeaders().add("Content-Type", "application/json");
@@ -438,13 +441,24 @@ class RemoteVoicebotToolsTest {
     }
 
     @Test
-    void aJsonRpcErrorIsReportedByItsCodeOnly() {
+    void aListingJsonRpcErrorIsReportedByItsCodeOnly() {
         listRpcError.set("{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":-32601,\"message\":\"upstream detail text\"}}");
 
         Map<String, Object> result = remote.callTool("exotel_voicebot_list_voicebots", Map.of());
 
         assertTrue(result.toString().contains("JSON-RPC error -32601"), result.toString());
         assertFalse(result.toString().contains("upstream detail text"), "no upstream text: " + result);
+    }
+
+    @Test
+    void aToolCallRefusalGivesTheCallerTheEndpointsReason() {
+        callRpcError.set("{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":-32602,\"message\":\"name: must be 3-63 characters\"}}");
+
+        Map<String, Object> result = remote.callTool("exotel_voicebot_list_voicebots", Map.of());
+
+        assertEquals(true, result.get("isError"));
+        assertTrue(result.toString().contains("exotel_voicebot_list_voicebots failed: name: must be 3-63 characters"),
+                "the endpoint's refusal is its answer to this caller: " + result);
     }
 
     @Test

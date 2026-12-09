@@ -521,8 +521,12 @@ public class RemoteVoicebotTools {
                 logger.warn("Remote {} tool {} for {} failed: {}", source.key(), remoteName, source.account(), describe(e));
                 logUsage(source, remoteName, e instanceof HttpStatusCodeException status
                         ? String.valueOf(status.getStatusCode().value()) : "failed", true, started);
+                // The endpoint's own refusal (a JSON-RPC error such as invalid arguments) is its answer to this
+                // caller, as a tool result is, so the caller gets its message; the log above keeps the code only.
+                String reason = e instanceof RpcError rpcError && rpcError.callerText() != null
+                        ? rpcError.callerText() : describe(e);
                 return Map.of(
-                        "content", List.of(Map.of("type", "text", "text", prefixedName + " failed: " + describe(e))),
+                        "content", List.of(Map.of("type", "text", "text", prefixedName + " failed: " + reason)),
                         "isError", true);
             }
         }
@@ -615,7 +619,7 @@ public class RemoteVoicebotTools {
             throw new IllegalStateException("empty answer");
         }
         if (body.get("error") instanceof Map<?, ?> error) {
-            throw new RpcError(error.get("code"));
+            throw new RpcError(error.get("code"), error.get("message"));
         }
         if (!(body.get("result") instanceof Map<?, ?> result)) {
             throw new IllegalStateException("answer has no result");
@@ -623,16 +627,28 @@ public class RemoteVoicebotTools {
         return (Map<String, Object>) result;
     }
 
-    /** A JSON-RPC error answer from an endpoint. Only its code is kept: the message is upstream text. */
+    /**
+     * A JSON-RPC error answer from an endpoint. {@link #getMessage()} (logs, cached listings) carries the code only;
+     * {@link #callerText()} is the endpoint's message, returned only to the caller of that tool call.
+     */
     static final class RpcError extends RuntimeException {
-        RpcError(Object code) {
+        private final String callerText;
+
+        RpcError(Object code, Object message) {
             super("JSON-RPC error " + (code instanceof Number number ? number.intValue() : "without a code"));
+            String text = message == null ? null : String.valueOf(message);
+            this.callerText = text == null || text.isBlank() ? null : text.length() > 1000 ? text.substring(0, 1000) : text;
+        }
+
+        String callerText() {
+            return callerText;
         }
     }
 
     /**
-     * What went wrong, for the log and the caller: an HTTP status, a JSON-RPC error code, one of this class's own
-     * messages, or the kind of I/O failure. Never a URL, header or upstream body.
+     * What went wrong, for the log, the cached listing and the caller: an HTTP status, a JSON-RPC error code, one of
+     * this class's own messages, or the kind of I/O failure. Never a URL, header or upstream body. (A tool call's
+     * JSON-RPC refusal is the one upstream text a caller gets, see {@link #callTool}.)
      */
     static String describe(Throwable e) {
         if (e instanceof HttpStatusCodeException status) {
