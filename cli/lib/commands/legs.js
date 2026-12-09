@@ -137,7 +137,10 @@ function leg(sub, flags) {
   if (sub === 'inbound') {
     // Attaching a DID to an event endpoint has no public API: Exotel support does it (AgentStream "what to use when", Inbound B).
     const number = need(flags, 'number', /^\+?\d{6,15}$/, 'the DID (LP number from Exotel support)');
-    const url = need(flags, 'events', /^https:\/\/\S+$/, 'your HTTPS event endpoint (https://…)');
+    const given = need(flags, 'events', /^https:\/\/\S+$/, 'your HTTPS event endpoint (https://…)');
+    // The 0.3.0 receiver refuses events without its secret path: give support the URL it will accept.
+    const ev = require('../events');
+    const url = ev.authMode(flags) === 'token' ? ev.withToken(given, flags['dry-run'] ? '<events-token>' : ev.eventsToken()) : given;
     const steps = inboundSteps(number, url);
     return out({ ok: true, number, events: url, viaSupport: true, steps }, steps.join('\n'));
   }
@@ -246,7 +249,8 @@ function inboundSteps(number, url) {
     `Inbound calls on ${number} without an App Bazaar flow (ExoML):`,
     `1. Ask Exotel support to attach ${number} to your HTTPS event endpoint ${url}`,
     '   (Legs / Programmable Voice inbound; docs: docs.exotel.com/exotel-agentstream/agentstream-what-to-use-when, "Inbound B").',
-    '   Include your Account SID and, if you use one, the Basic-auth user/password for the endpoint.',
+    '   Include your Account SID. The URL above carries this machine\'s secret path (exotel events listen / voice-ai inbound',
+    '   accept only it); with EXOTEL_EVENTS_USER/PASS set, give support that Basic-auth user/password instead.',
     '2. Run your endpoint, or let the CLI handle calls: exotel voice-ai inbound --number … --stream-url wss://… --events … --listen <port>',
     '3. Call the number: on leg_incoming send <Answer/>, on leg_answered send <StartStream …/> (the CLI does both).',
     'Prefer no support step? Use a flow instead: exotel voicebot attach --number … --app-id <flow with a Voicebot applet>.',

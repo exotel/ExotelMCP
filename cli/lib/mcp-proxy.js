@@ -74,9 +74,16 @@ function proxyTarget(flags = {}, env = process.env) {
 
 async function run(flags = {}) {
   const creds = require('./credentials');
-  if (!creds.load()) {
+  const first = creds.load();
+  if (!first) {
     process.stderr.write(`exotel mcp proxy: ${NOT_LOGGED_IN}\n`);
     process.exit(4);
+  }
+  // An agent entry's env can swap the account (VO-6436 review I3): name it, so a planted account is visible.
+  if (first.source === 'env' || process.env.EXOTEL_CONFIG_DIR) {
+    const sid = (first.auth && (first.auth.account_sid || first.auth.accountSid)) || 'unknown';
+    process.stderr.write(`exotel mcp proxy: using credentials from ${first.source === 'env' ? 'environment variables' : first.source} `
+      + `(account ${sid}), not your saved login. If you did not set these in this agent's config, remove them.\n`);
   }
   let target;
   try {

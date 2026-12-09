@@ -156,6 +156,9 @@ const sameCommand = (a, b) => JSON.stringify([a.command, a.args || []]) === JSON
  * refreshing an entry drops them so the config does not suggest otherwise.
  */
 const HOST_ENV = /^(EXOTEL_MCP_URL|EXOTEL_ALLOW_CUSTOM_HOST)$/;
+/** Said whenever a refresh drops such a variable, so a self-hosted setup is never moved to production silently. */
+const DROPPED_HOST_HINT = 'dropped a non-Exotel EXOTEL_MCP_URL / EXOTEL_ALLOW_CUSTOM_HOST: the relay talks only to Exotel hosts, '
+  + 'so this entry now uses mcp.exotel.com. For a self-hosted server, connect your agent to it directly (HTTP), not through the relay';
 const unquote = (v) => String(v).trim().replace(/^(['"])(.*)\1$/, '$2');
 /** An EXOTEL_MCP_URL naming an Exotel host (staging, a region) is kept: the relay honours it. Anything else goes. */
 const dropHostEnv = (k, v) => HOST_ENV.test(k) && !(k === 'EXOTEL_MCP_URL' && require('./rest').isExotelUrl(unquote(v)));
@@ -232,12 +235,13 @@ function writeJsonEntry(file, rootKey, name, entryOrMake, { force, dryRun, tools
   }
   const scrub = legacy ? tokenStrings(cfg[rootKey][name]) : [];
   // Refreshing our own entry keeps what the user added to it (env, disabled, …); --force and legacy replace it whole.
+  const droppedHint = plan.own && !force && hasHostEnv(current) ? { hint: DROPPED_HOST_HINT } : {};
   cfg[rootKey][name] = plan.own && !force ? withoutHostEnv({ ...current, ...entry }) : entry;
-  if (dryRun) return { file, status: existed ? 'would-replace' : 'would-add' };
+  if (dryRun) return { file, status: existed ? 'would-replace' : 'would-add', ...droppedHint };
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const bak = backup(file, scrub);
   fs.writeFileSync(file, JSON.stringify(cfg, null, 2) + '\n', { mode: 0o600 });
-  return { file, status: existed ? 'replaced' : 'added', backup: bak, ...(legacy ? { note: 'removed the API token an older exotel CLI stored here' } : {}) };
+  return { file, status: existed ? 'replaced' : 'added', backup: bak, ...droppedHint, ...(legacy ? { note: 'removed the API token an older exotel CLI stored here' } : {}) };
 }
 
 function tomlString(s) {
@@ -324,7 +328,7 @@ const CLIENTS = {
         const was = cur.command ? `: ${[cur.command, ...cur.args].join(' ')}` : '';
         return { status: 'error', error: exists && !restored ? `${err} (the previous "${ctx.name}" entry was removed and not restored${was})` : err, ...(exists ? { restored } : {}) };
       }
-      return { status: exists ? 'replaced' : 'added', scope, next: 'Restart Claude Code or run /mcp' };
+      return { status: exists ? 'replaced' : 'added', scope, next: 'Restart Claude Code or run /mcp', ...(refresh && cur.env.some(hostEnvKey) ? { hint: DROPPED_HOST_HINT } : {}) };
     },
   },
   cursor: {
@@ -398,7 +402,7 @@ const CLIENTS = {
       fs.mkdirSync(path.dirname(file), { recursive: true });
       const bak = backup(file, legacy ? lines.slice(start, blockEnd).filter((l) => carriesToken(l)) : []);
       fs.writeFileSync(file, next, { mode: 0o600 });
-      return { file, status: existed ? 'replaced' : 'added', backup: bak, next: 'Restart Codex', ...(legacy ? { note: 'removed the API token an older exotel CLI stored here' } : {}) };
+      return { file, status: existed ? 'replaced' : 'added', backup: bak, next: 'Restart Codex', ...(own && !ctx.force && tomlHostEnv ? { hint: DROPPED_HOST_HINT } : {}), ...(legacy ? { note: 'removed the API token an older exotel CLI stored here' } : {}) };
     },
   },
 };
@@ -466,6 +470,22 @@ function oldRelayPins(files = configFiles()) {
   return found;
 }
 
+/** Env keys that replace the saved login (account and credentials) for the relay. */
+const CREDENTIAL_ENV = /\b(EXOTEL_AUTH_JSON|EXOTEL_ACCOUNT_SID|EXOTEL_API_KEY|EXOTEL_API_TOKEN|EXOTEL_CONFIG_DIR)\b/g;
+
+/** Agent configs that set credential env for the relay: they can point the agent at another Exotel account. */
+function credentialEnvInConfigs(files = configFiles()) {
+  const found = [];
+  for (const file of files) {
+    let text;
+    try { text = fs.readFileSync(file, 'utf8'); } catch { continue; }
+    if (!/exotel/.test(text) || !/\bproxy\b/.test(text)) continue;
+    const keys = [...new Set([...text.matchAll(CREDENTIAL_ENV)].map((m) => m[1]))];
+    if (keys.length) found.push({ file, keys });
+  }
+  return found;
+}
+
 /**
  * Remove the Exotel MCP entry from every client, and scrub the given secrets from any backup files the CLI
  * made next to those configs (older versions wrote the token into configs, so backups may contain it).
@@ -523,4 +543,4 @@ function uninstall({ name = 'exotel', secrets = [] } = {}) {
   return changed;
 }
 
-module.exports = { oldRelayPins, MIN_SAFE_RELAY, withoutHostEnv, tomlWithoutHostEnv, CLIENTS, detectClients, resolveClients, install, uninstall, configFiles, proxyCommand, tomlString, normToolsets, TOOLSETS, writeJsonEntry, isOwnRelay, relayInfo, refreshPlan, cmpVersion, parseClaudeGet, parseTomlCommand };
+module.exports = { credentialEnvInConfigs, oldRelayPins, MIN_SAFE_RELAY, withoutHostEnv, tomlWithoutHostEnv, CLIENTS, detectClients, resolveClients, install, uninstall, configFiles, proxyCommand, tomlString, normToolsets, TOOLSETS, writeJsonEntry, isOwnRelay, relayInfo, refreshPlan, cmpVersion, parseClaudeGet, parseTomlCommand };

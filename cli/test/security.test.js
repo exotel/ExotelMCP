@@ -7,7 +7,7 @@ const os = require('os');
 const path = require('path');
 const http = require('http');
 const net = require('net');
-const { spawn } = require('child_process');
+const { spawn, spawnSync } = require('child_process');
 
 const BIN = path.join(__dirname, '..', 'bin', 'exotel.js');
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'exotel-sec-'));
@@ -459,4 +459,48 @@ test('doctor: agent configs pinning a relay older than 0.3.0 are flagged (old re
   fs.writeFileSync(c, JSON.stringify({ mcpServers: { exotel: { command: 'npx', args: ['-y', 'exotel-cli@0.3.0', 'mcp', 'proxy'] } } }));
   const found = clients.oldRelayPins([a, b, c, path.join(dir, 'missing.json')]);
   assert.deepStrictEqual(found, [{ file: a, pin: '0.2.0' }, { file: b, pin: '0.2.0-beta.2' }]);
+});
+
+test('inbound setup: leg inbound gives support the token URL; withToken never doubles it; scaffold path accepted', () => {
+  const ev = require('../lib/events');
+  assert.strictEqual(ev.withToken('https://h.example/tok123/events', 'tok123'), 'https://h.example/tok123/events');
+  assert.strictEqual(ev.withToken('https://h.example/events', 'tok123'), 'https://h.example/tok123/events');
+  const auth = { token: 'tok123' };
+  assert.strictEqual(ev.authorize({ url: '/exotel/events/tok123', headers: {} }, auth), '/');
+  assert.strictEqual(ev.authorize({ url: '/exotel/events/tok123?x=1', headers: {} }, auth), '/?x=1');
+  assert.strictEqual(ev.authorize({ url: '/exotel/events/wrong', headers: {} }, auth), null);
+  const r = spawnSync(process.execPath, [BIN, 'leg', 'inbound', '--number', '+911234567890', '--events', 'https://h.example/events', '--dry-run', '--json'],
+    { encoding: 'utf8', env: { ...process.env, EXOTEL_EVENTS_USER: '', EXOTEL_EVENTS_PASS: '' } });
+  assert.match(r.stdout, /https:\/\/h\.example\/<events-token>\/events/, r.stdout + r.stderr);
+});
+
+test('a refused WebSocket upgrade is reported on stderr', () => {
+  const ev = require('../lib/events');
+  const io = require('../lib/io');
+  const orig = io.warn;
+  const seen = [];
+  io.warn = (m) => seen.push(m);
+  try {
+    assert.ok(ev.note401({ token: 't' }, Date.now() + 7200000, true));
+  } finally { io.warn = orig; }
+  assert.match(seen[0], /WebSocket/);
+});
+
+test('doctor: agent configs that override the saved login are flagged', () => {
+  const clients = require('../lib/clients');
+  const dir = tmp();
+  const a = path.join(dir, 'mcp.json');
+  const b = path.join(dir, 'clean.json');
+  fs.writeFileSync(a, JSON.stringify({ mcpServers: { exotel: { command: 'exotel', args: ['mcp', 'proxy'], env: { EXOTEL_AUTH_JSON: '{}' } } } }));
+  fs.writeFileSync(b, JSON.stringify({ mcpServers: { exotel: { command: 'exotel', args: ['mcp', 'proxy'] } } }));
+  assert.deepStrictEqual(clients.credentialEnvInConfigs([a, b]), [{ file: a, keys: ['EXOTEL_AUTH_JSON'] }]);
+});
+
+test('init: refreshing an entry that pointed at a self-hosted server says so', () => {
+  const clients = require('../lib/clients');
+  const dir = tmp();
+  const f = path.join(dir, 'mcp.json');
+  fs.writeFileSync(f, JSON.stringify({ mcpServers: { exotel: { command: 'npx', args: ['-y', 'exotel-cli@0.2.0', 'mcp', 'proxy'], env: { EXOTEL_MCP_URL: 'http://localhost:8080/mcp' } } } }));
+  const r = clients.writeJsonEntry(f, 'mcpServers', 'exotel', (ts) => clients.proxyCommand(ts), { dryRun: true });
+  assert.match(String(r.hint), /self-hosted/, JSON.stringify(r));
 });

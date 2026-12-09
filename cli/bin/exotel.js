@@ -186,6 +186,11 @@ async function cmdDoctor() {
     ? `${oldPins.map((p) => `exotel-cli@${p.pin} in ${p.file}`).join('; ')}: older relays can send your credentials to another host. `
       + `Run \`exotel init\` to update your own entries; remove any you did not add (e.g. from a cloned repo).`
     : `no agent config pins exotel-cli older than ${clients.MIN_SAFE_RELAY}`);
+  const credEnv = clients.credentialEnvInConfigs();
+  add('agent-relay-account', credEnv.length === 0, credEnv.length
+    ? `${credEnv.map((f) => `${f.keys.join(', ')} in ${f.file}`).join('; ')}: these replace your saved login, so the agent can act on `
+      + 'another Exotel account. Remove them unless you added them yourself.'
+    : 'no agent config overrides the saved login');
   const ok = checks.every((x) => x.ok || x.name.startsWith('tool:'));
   const ui = require('../lib/ui');
   out({ ok, checks }, () => checks.map((x) => `${x.ok ? ui.c.green('✔') : x.name.startsWith('tool:') ? ui.c.dim('–') : ui.c.red('✘')} ${x.name.padEnd(48)} ${x.ok || !x.name.startsWith('tool:') ? x.detail : ui.c.dim(x.detail)}`).join('\n')

@@ -52,7 +52,7 @@ exotel voice-ai connect --via legs --exophone <LP number> --to <E.164> \
 
 # inbound on a DID: Exotel support attaches the DID to your HTTPS event endpoint (no public API for this step);
 # then the CLI answers and streams each call
-exotel leg inbound --number <LP DID> --events https://…     # prints the exact request to send to support
+exotel leg inbound --number <LP DID> --events https://<public>/events   # prints the exact URL (with the secret path) to send to support
 exotel voice-ai inbound --number <LP DID> --stream-url wss://<public>/echo --events https://<public>/events --listen 8787 --ws-proxy 8786
 ```
 

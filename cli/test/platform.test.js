@@ -457,11 +457,11 @@ test('leg one-liners build valid ExoML for every documented action', async () =>
 });
 
 test('leg inbound gives support steps (no undocumented API call); bridge rejects leg-only actions', async () => {
-  const r = await cli(['leg', 'inbound', '--number', '08000000001', '--events', 'https://ev.example.com/events']);
+  const r = await cli(['leg', 'inbound', '--number', '08000000001', '--events', 'https://ev.example.com/events', '--dry-run']);
   assert.strictEqual(r.code, 0);
   assert.strictEqual(r.json.viaSupport, true);
   assert.strictEqual(r.json.request, undefined);
-  assert.match(r.json.steps.join('\n'), /Exotel support to attach 08000000001 to your HTTPS event endpoint https:\/\/ev\.example\.com\/events/);
+  assert.match(r.json.steps.join('\n'), /Exotel support to attach 08000000001 to your HTTPS event endpoint https:\/\/ev\.example\.com\/<events-token>\/events/);
   const v = await cli(['voice-ai', 'inbound', '--number', '08000000001', '--stream-url', 'wss://bot.example.com/echo', '--events', 'https://ev.example.com/events', '--listen', '8799', '--dry-run']);
   assert.strictEqual(v.json.register, undefined);
   assert.match(v.json.onLegAnswered, /StartStream/);

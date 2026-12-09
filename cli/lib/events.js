@@ -44,7 +44,8 @@ function authMode(flags = {}, env = process.env) {
  *   - otherwise a secret path token: EXOTEL_EVENTS_TOKEN, or one generated once and kept in the config directory
  *     (mode 0600), so the URL given to Exotel support stays valid across runs. Only requests whose path starts with
  *     /<token> are accepted (POSTs and WebSocket upgrades alike); the prefix is removed before the upgrade reaches
- *     the local bot. Same scheme as the `exotel events scaffold` servers;
+ *     the local bot. The scaffold servers' /exotel/events/<token> path is accepted too, so one attached URL works
+ *     with both;
  *   - --no-auth: anyone who finds the tunnel URL can post fake events and open the bot's WebSocket.
  */
 function authFromEnv(flags = {}, env = process.env) {
@@ -109,6 +110,8 @@ function proxiedStreamUrl(streamUrl, eventsUrl, token) {
 /** https://host/events → https://host/<token>/events (the token is the first path segment). */
 function withToken(url, token) {
   const u = new URL(url);
+  // Already carries the token (the URL as attached by support): leave it, never /<token>/<token>/….
+  if (u.pathname.split('/')[1] === token) return url;
   const user = u.username ? `${u.username}${u.password ? `:${u.password}` : ''}@` : '';
   return `${u.protocol}//${user}${u.host}/${token}${u.pathname}${u.search}${u.hash}`;
 }
@@ -124,6 +127,9 @@ function sameHost(a, b) {
 
 /** req.url without its first path segment when that segment is the token, else null. */
 function stripToken(req, token) {
+  // The `exotel events scaffold` servers use /exotel/events/<token>: accept a URL attached for them as well.
+  const s = /^\/exotel\/events\/([^/?#]*)([?#].*)?$/s.exec(req.url || '');
+  if (s && sameSecret(s[1], token)) return `/${s[2] || ''}`;
   const m = /^\/([^/?#]*)(.*)$/s.exec(req.url || '');
   if (!m || !sameSecret(m[1], token)) return null;
   return m[2].startsWith('/') ? m[2] : `/${m[2]}`;
@@ -148,10 +154,15 @@ function authorize(req, { basicUser, basicPass, token }, upgrade = false) {
  * at most once a minute, without the secret itself.
  */
 let last401 = 0;
-function note401({ basicUser, token }, now = Date.now()) {
+function note401({ basicUser, token }, now = Date.now(), upgrade = false) {
   if (now - last401 < 60000) return false;
   last401 = now;
   const tokenFile = (() => { try { return path.join(require('./credentials').configDir(), TOKEN_FILE); } catch { return TOKEN_FILE; } })();
+  if (upgrade) {
+    require('./io').warn('exotel events: refused a WebSocket (stream) connection without the secret path (401; the caller hears silence). '
+      + `The stream URL must be wss://<your tunnel>/<token>/<bot path> with the token from EXOTEL_EVENTS_TOKEN or ${tokenFile}.`);
+    return true;
+  }
   require('./io').warn(basicUser
     ? 'exotel events: refused an event without the Basic credentials (401; Exotel does not retry it). Configure the same user/password for this event URL with Exotel.'
     : `exotel events: refused a request without the secret path (401; Exotel does not retry it). The URL must be https://<your tunnel>/<token>/… with the token from EXOTEL_EVENTS_TOKEN or ${tokenFile}. `
@@ -216,6 +227,7 @@ function listen({ port = 8080, host = '127.0.0.1', basicUser, basicPass, token, 
     server.on('upgrade', (req, sock, head) => {
       const target = authorize(req, auth, true);
       if (target === null) {
+        note401(auth, Date.now(), true);
         sock.on('error', () => {});
         sock.end('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
         return;
