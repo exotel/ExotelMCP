@@ -383,6 +383,26 @@ public class AuthCredentials {
         return present;
     }
 
+    /**
+     * The Tools Server tenant the tools act on: tools_server_tenant_id, else voicebot_account_id.
+     * The Tools Server does not tie an API key to a tenant, so this value must match an account that another
+     * backend has verified (see {@link #accountIdsVerifiedElsewhere()}).
+     */
+    public String effectiveToolsServerTenantId() {
+        return toolsServerTenantId != null ? toolsServerTenantId : voicebotAccountId;
+    }
+
+    /**
+     * Account ids proven by a backend that ties the key to the account: account_sid (core API) and, when the
+     * voicebot_* set is complete, voicebot_account_id (VoiceBot API). Never anything only the Tools Server checked.
+     */
+    public java.util.Set<String> accountIdsVerifiedElsewhere() {
+        java.util.Set<String> ids = new java.util.LinkedHashSet<>();
+        if (hasCoreExotelCredentials()) ids.add(accountSid);
+        if (hasVoicebotCredentials() && voicebotAccountId != null) ids.add(voicebotAccountId);
+        return ids;
+    }
+
     /** True if the given set has every field it needs. */
     public boolean isComplete(CredentialSet set) {
         return switch (set) {

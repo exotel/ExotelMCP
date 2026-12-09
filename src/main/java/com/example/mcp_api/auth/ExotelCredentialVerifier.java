@@ -368,6 +368,8 @@ public class ExotelCredentialVerifier {
             }
         }
         if (!incomplete.isEmpty()) return rejected(String.join(" ", incomplete));
+        String tenantProblem = toolsServerTenantProblem(creds, present);
+        if (tenantProblem != null) return rejected(tenantProblem);
 
         Attempt attempt = new Attempt(client);
         Result unavailable = null;
@@ -398,7 +400,8 @@ public class ExotelCredentialVerifier {
                                     set.describe() + " could not be verified", 0);
                         }
                     }
-                    case VALID -> anyVerified = true;
+                    // The Tools Server cannot vouch for a caller: it does not tie keys to tenants (Wiz, VO-6436 App. F).
+                    case VALID -> anyVerified |= set != CredentialSet.TOOLS_SERVER;
                     case THROTTLED -> throw new IllegalStateException("a probe never returns THROTTLED");
                 }
             }
@@ -420,6 +423,22 @@ public class ExotelCredentialVerifier {
                     + "verify them. Add a verifiable set such as token + account_sid.");
         }
         return Result.VALID;
+    }
+
+    /**
+     * The Tools Server accepts any tenant id with any valid key, so a caller could act on another account's tools.
+     * The tenant must therefore equal an account id that the core or VoiceBot API verifies in this same request.
+     */
+    private String toolsServerTenantProblem(AuthCredentials creds, List<CredentialSet> present) {
+        if (!present.contains(CredentialSet.TOOLS_SERVER) || toolsServerBases.isEmpty()) return null;
+        java.util.Set<String> verified = new java.util.LinkedHashSet<>();
+        if (creds.hasCoreExotelCredentials()) verified.add(creds.getAccountSid());
+        // voicebot_account_id counts only when the VoiceBot API checks it in this request (product switched on).
+        if (!voicebotBases.isEmpty() && creds.hasVoicebotCredentials()) verified.add(creds.getVoicebotAccountId());
+        if (verified.contains(creds.effectiveToolsServerTenantId())) return null;
+        return "Tools Server credentials need the tenant to be your own account: tools_server_tenant_id (or "
+                + "voicebot_account_id) must equal the account_sid of token + account_sid, or the voicebot_account_id "
+                + "of a complete voicebot_* set, in the same header.";
     }
 
     /** Test entry point with a fixed client key; production calls {@link #verify(AuthCredentials, String)}. */

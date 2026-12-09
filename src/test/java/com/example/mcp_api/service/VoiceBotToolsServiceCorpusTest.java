@@ -36,6 +36,27 @@ class VoiceBotToolsServiceCorpusTest {
     }
 
     @Test
+    void toolsServerTenantMustBeAVerifiedAccount() {
+        com.example.mcp_api.auth.AuthCredentials own = com.example.mcp_api.auth.AuthCredentials.parse(
+                "{\"voicebot_api_key\":\"k\",\"voicebot_api_token\":\"t\",\"voicebot_account_id\":\"acme1\"}");
+        assertNull(VoiceBotToolsService.tenantProblem(own));
+        assertNotNull(VoiceBotToolsService.tenantProblem(com.example.mcp_api.auth.AuthCredentials.parse(
+                "{\"voicebot_api_key\":\"k\",\"voicebot_api_token\":\"t\",\"voicebot_account_id\":\"acme1\","
+                        + "\"tools_server_tenant_id\":\"victim\"}")));
+        assertNotNull(VoiceBotToolsService.tenantProblem(com.example.mcp_api.auth.AuthCredentials.parse(
+                "{\"tools_server_api_key\":\"k\",\"tools_server_tenant_id\":\"ten1\"}")));
+    }
+
+    @Test
+    void onlyOpenApiToolsCanBeCreated() {
+        assertNull(VoiceBotToolsService.toolTypeProblem("openapi"));
+        assertNull(VoiceBotToolsService.toolTypeProblem(" OpenAPI "));
+        for (String t : new String[] {"python", "code", "lambda", "", null}) {
+            assertNotNull(VoiceBotToolsService.toolTypeProblem(t), String.valueOf(t));
+        }
+    }
+
+    @Test
     void rejectsBadDocuments() {
         assertThrows(IllegalArgumentException.class, () -> VoiceBotToolsService.parseTextDocuments("[]", "d"));
         assertThrows(IllegalArgumentException.class, () -> VoiceBotToolsService.parseTextDocuments(

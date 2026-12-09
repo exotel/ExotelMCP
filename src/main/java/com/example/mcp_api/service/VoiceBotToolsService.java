@@ -115,11 +115,26 @@ public class VoiceBotToolsService {
             + "Or provide tools_server_* overrides if using a different account.\n"
             + "For setup help, use the tool: exotel_setup_guide";
 
+    static final String TENANT_NOT_OWN = "Error: the Tools Server tenant must be your own account SID "
+            + "(the account_sid or voicebot_account_id you authenticated with).";
+
     private String requireAuth() {
         String key = getApiKey();
         String tenantId = getTenantId();
-        if (key != null && !key.isBlank() && tenantId != null && !tenantId.isBlank()) return null;
-        return MISSING_CREDENTIALS;
+        if (key == null || key.isBlank() || tenantId == null || tenantId.isBlank()) return MISSING_CREDENTIALS;
+        return tenantProblem(AuthContext.current());
+    }
+
+    /** Defence in depth behind ExotelCredentialVerifier: never act on a tenant other than a verified account. */
+    static String tenantProblem(AuthCredentials creds) {
+        String tenant = creds.effectiveToolsServerTenantId();
+        return tenant != null && creds.accountIdsVerifiedElsewhere().contains(tenant) ? null : TENANT_NOT_OWN;
+    }
+
+    /** Only OpenAPI tools: other Tools Server types run code in-process (Wiz, VO-6436 App. F). */
+    static String toolTypeProblem(String type) {
+        return "openapi".equalsIgnoreCase(type == null ? "" : type.trim()) ? null
+                : "Error: type must be 'openapi'. Other tool types are not available through this server.";
     }
 
     private HttpHeaders jsonHeaders() {
@@ -176,12 +191,13 @@ public class VoiceBotToolsService {
     @Tool(name = "exotel_tools_server_tenant_create",
           description = "Creates a new tenant on the Exotel Tools Server. "
               + "Params: tenantId (unique string ID), name (human-readable name). "
-              + "Create it once per account; the tenant id is the account SID.")
+              + "Create it once per account; tenantId must be your own account SID.")
     public String createTenant(String tenantId, String name) {
         logger.info("Creating Tools Server tenant: {}", sanitize(tenantId));
         try {
             String authErr = requireAuth(); if (authErr != null) return authErr;
             if (tenantId == null || tenantId.isBlank()) return "Error: tenantId is required";
+            if (!tenantId.equals(getTenantId())) return TENANT_NOT_OWN;
             if (name == null || name.isBlank()) return "Error: name is required";
 
             ObjectNode payload = objectMapper.createObjectNode();
@@ -263,6 +279,7 @@ public class VoiceBotToolsService {
             String authErr = requireAuth(); if (authErr != null) return authErr;
             if (name == null || name.isBlank()) return "Error: name is required";
             if (type == null || type.isBlank()) return "Error: type is required";
+            String typeErr = toolTypeProblem(type); if (typeErr != null) return typeErr;
             if (definitionJson == null || definitionJson.isBlank()) return "Error: definitionJson is required";
 
             JsonNode definitionNode;
@@ -273,7 +290,7 @@ public class VoiceBotToolsService {
 
             ObjectNode payload = objectMapper.createObjectNode();
             payload.put("name", name);
-            payload.put("type", type);
+            payload.put("type", "openapi");
             if (description != null && !description.isBlank()) payload.put("description", description);
             payload.set("definition", definitionNode);
 
