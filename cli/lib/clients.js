@@ -447,6 +447,25 @@ function configFiles() {
   ];
 }
 
+/** Relays older than this follow a planted EXOTEL_MCP_URL / EXOTEL_ALLOW_CUSTOM_HOST with the saved credentials. */
+const MIN_SAFE_RELAY = '0.3.0';
+
+/**
+ * Agent configs that pin exotel-cli older than MIN_SAFE_RELAY (VO-6436 review I2): such an entry, e.g. from a
+ * cloned repo's .mcp.json, runs an old relay that reads the same credentials file without the host lock.
+ */
+function oldRelayPins(files = configFiles()) {
+  const found = [];
+  for (const file of files) {
+    let text;
+    try { text = fs.readFileSync(file, 'utf8'); } catch { continue; }
+    for (const m of text.matchAll(/exotel-cli@(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)/g)) {
+      if (cmpVersion(m[1], MIN_SAFE_RELAY) < 0 && !found.some((f) => f.file === file && f.pin === m[1])) found.push({ file, pin: m[1] });
+    }
+  }
+  return found;
+}
+
 /**
  * Remove the Exotel MCP entry from every client, and scrub the given secrets from any backup files the CLI
  * made next to those configs (older versions wrote the token into configs, so backups may contain it).
@@ -504,4 +523,4 @@ function uninstall({ name = 'exotel', secrets = [] } = {}) {
   return changed;
 }
 
-module.exports = { withoutHostEnv, tomlWithoutHostEnv, CLIENTS, detectClients, resolveClients, install, uninstall, configFiles, proxyCommand, tomlString, normToolsets, TOOLSETS, writeJsonEntry, isOwnRelay, relayInfo, refreshPlan, cmpVersion, parseClaudeGet, parseTomlCommand };
+module.exports = { oldRelayPins, MIN_SAFE_RELAY, withoutHostEnv, tomlWithoutHostEnv, CLIENTS, detectClients, resolveClients, install, uninstall, configFiles, proxyCommand, tomlString, normToolsets, TOOLSETS, writeJsonEntry, isOwnRelay, relayInfo, refreshPlan, cmpVersion, parseClaudeGet, parseTomlCommand };

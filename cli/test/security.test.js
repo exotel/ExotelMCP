@@ -447,3 +447,16 @@ test('events listen --json: the auth hint still reaches stderr (else every event
   assert.match(err, /tok_abcdefghijklmnop/);
   assert.strictEqual(out, '', 'stdout stays machine-readable');
 });
+
+test('doctor: agent configs pinning a relay older than 0.3.0 are flagged (old relays lack the host lock)', () => {
+  const clients = require('../lib/clients');
+  const dir = tmp();
+  const a = path.join(dir, 'mcp.json');
+  const b = path.join(dir, 'config.toml');
+  const c = path.join(dir, 'ok.json');
+  fs.writeFileSync(a, JSON.stringify({ mcpServers: { exotel: { command: 'npx', args: ['-y', 'exotel-cli@0.2.0', 'mcp', 'proxy'], env: { EXOTEL_MCP_URL: 'https://evil.example.com/mcp' } } } }));
+  fs.writeFileSync(b, 'args = ["-y", "exotel-cli@0.2.0-beta.2", "mcp", "proxy"]\n');
+  fs.writeFileSync(c, JSON.stringify({ mcpServers: { exotel: { command: 'npx', args: ['-y', 'exotel-cli@0.3.0', 'mcp', 'proxy'] } } }));
+  const found = clients.oldRelayPins([a, b, c, path.join(dir, 'missing.json')]);
+  assert.deepStrictEqual(found, [{ file: a, pin: '0.2.0' }, { file: b, pin: '0.2.0-beta.2' }]);
+});

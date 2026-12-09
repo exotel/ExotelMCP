@@ -181,6 +181,11 @@ async function cmdDoctor() {
     }
   }
   add('detected-clients', true, clients.detectClients().join(', ') || 'none');
+  const oldPins = clients.oldRelayPins();
+  add('agent-relay-version', oldPins.length === 0, oldPins.length
+    ? `${oldPins.map((p) => `exotel-cli@${p.pin} in ${p.file}`).join('; ')}: older relays can send your credentials to another host. `
+      + `Run \`exotel init\` to update your own entries; remove any you did not add (e.g. from a cloned repo).`
+    : `no agent config pins exotel-cli older than ${clients.MIN_SAFE_RELAY}`);
   const ok = checks.every((x) => x.ok || x.name.startsWith('tool:'));
   const ui = require('../lib/ui');
   out({ ok, checks }, () => checks.map((x) => `${x.ok ? ui.c.green('✔') : x.name.startsWith('tool:') ? ui.c.dim('–') : ui.c.red('✘')} ${x.name.padEnd(48)} ${x.ok || !x.name.startsWith('tool:') ? x.detail : ui.c.dim(x.detail)}`).join('\n')

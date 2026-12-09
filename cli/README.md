@@ -154,7 +154,8 @@ through an `env` block you never see. It uses `--url <url>` from its own command
 names an Exotel host (staging, another region), else `https://mcp.exotel.com/mcp`. An `EXOTEL_MCP_URL` naming any
 other host is refused (nothing is sent), and `EXOTEL_ALLOW_CUSTOM_HOST` is ignored: there is no custom-host override
 for the relay. To use a self-hosted MCP server, connect your agent to it directly. `exotel init` never writes these
-into agent configs; on an `exotel` entry it refreshes it keeps an Exotel-host `EXOTEL_MCP_URL` and drops the rest. If an agent asks to start an `exotel` server whose command has `--url`
+into agent configs; on an `exotel` entry it refreshes it keeps an Exotel-host `EXOTEL_MCP_URL` and drops the rest. Relays older than 0.3.0 have no host lock and read the same credentials file, so `exotel doctor` flags any
+agent config that pins `exotel-cli@<0.3.0`: re-run `exotel init` for your own entries and remove any you did not add. If an agent asks to start an `exotel` server whose command has `--url`
 and you did not put it there, say no.
 
 Agent configs written by `exotel init` run the installed `exotel`, or `npx -y exotel-cli@<this version>` when it is
