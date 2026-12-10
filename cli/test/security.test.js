@@ -510,3 +510,9 @@ test('init: refreshing an entry that pointed at a self-hosted server says so', (
   const r = clients.writeJsonEntry(f, 'mcpServers', 'exotel', (ts) => clients.proxyCommand(ts), { dryRun: true });
   assert.match(String(r.hint), /self-hosted/, JSON.stringify(r));
 });
+
+test('doctor: relay dist-tags and ranges that can resolve below 0.3.0 are flagged', () => {
+  const { relaySpecUnsafe } = require('../lib/clients');
+  for (const spec of ['beta', '0.2', '^0.2.0', '~0.2.0', '0.2.0', 'next', '0.x']) assert.ok(relaySpecUnsafe(spec), spec);
+  for (const spec of ['latest', '0.3.0', '^0.3.0', '>=0.3.1', '1.0.0']) assert.ok(!relaySpecUnsafe(spec), spec);
+});

@@ -458,13 +458,25 @@ const MIN_SAFE_RELAY = '0.3.0';
  * Agent configs that pin exotel-cli older than MIN_SAFE_RELAY (VO-6436 review I2): such an entry, e.g. from a
  * cloned repo's .mcp.json, runs an old relay that reads the same credentials file without the host lock.
  */
+/**
+ * Whether an npx spec may run a relay older than MIN_SAFE_RELAY: an exact older version, a dist-tag other than
+ * latest (beta still points at 0.2.0-beta.2), or a range/partial version that does not start at MIN_SAFE_RELAY or later.
+ */
+function relaySpecUnsafe(spec) {
+  if (spec === 'latest') return false;
+  if (/^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/.test(spec)) return cmpVersion(spec, MIN_SAFE_RELAY) < 0;
+  const m = /^(\^|~|>=)\s*(\d+\.\d+\.\d+)$/.exec(spec);
+  if (m) return cmpVersion(m[2], MIN_SAFE_RELAY) < 0;
+  return true; // other tags, partial versions (0.2), x-ranges: cannot be proven safe
+}
+
 function oldRelayPins(files = configFiles()) {
   const found = [];
   for (const file of files) {
     let text;
     try { text = fs.readFileSync(file, 'utf8'); } catch { continue; }
-    for (const m of text.matchAll(/exotel-cli@(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)/g)) {
-      if (cmpVersion(m[1], MIN_SAFE_RELAY) < 0 && !found.some((f) => f.file === file && f.pin === m[1])) found.push({ file, pin: m[1] });
+    for (const m of text.matchAll(/exotel-cli@([^\s"',\]\\]+)/g)) {
+      if (relaySpecUnsafe(m[1]) && !found.some((f) => f.file === file && f.pin === m[1])) found.push({ file, pin: m[1] });
     }
   }
   return found;
@@ -579,4 +591,4 @@ function uninstall({ name = 'exotel', secrets = [] } = {}) {
   return changed;
 }
 
-module.exports = { credentialEnvInConfigs, oldRelayPins, MIN_SAFE_RELAY, withoutHostEnv, tomlWithoutHostEnv, CLIENTS, detectClients, resolveClients, install, uninstall, configFiles, proxyCommand, tomlString, normToolsets, TOOLSETS, writeJsonEntry, isOwnRelay, relayInfo, refreshPlan, cmpVersion, parseClaudeGet, parseTomlCommand };
+module.exports = { relaySpecUnsafe, credentialEnvInConfigs, oldRelayPins, MIN_SAFE_RELAY, withoutHostEnv, tomlWithoutHostEnv, CLIENTS, detectClients, resolveClients, install, uninstall, configFiles, proxyCommand, tomlString, normToolsets, TOOLSETS, writeJsonEntry, isOwnRelay, relayInfo, refreshPlan, cmpVersion, parseClaudeGet, parseTomlCommand };
