@@ -281,9 +281,15 @@ public class BilledToolGuard {
                     + " request with idempotency_key '" + key + "'" + (entry.resultTruncated ? " (truncated)" : "")
                     + ". To send again on purpose, use a new idempotency_key.");
         }
+        // Never evict a live key (in flight, maybe-sent or within its window): a retry would then send again.
+        // prune() already removed expired keys, so a full table means every entry is live: refuse, nothing sent.
+        if (byKey.size() >= maxEntries) {
+            logger.warn("Billed tool idempotency table full ({} live keys): refusing a new keyed request", byKey.size());
+            return Decision.refuse("Error: the server is handling too many billed requests right now. Nothing was sent. "
+                    + "Retry in a minute with the same idempotency_key.");
+        }
         Entry fresh = new Entry(fingerprint, now);
         byKey.put(entryKey, fresh);
-        evict(byKey);
         inFlight.merge(fingerprint, 1, Integer::sum);
         return Decision.go(entryKey, fingerprint, this);
     }
@@ -416,12 +422,16 @@ public class BilledToolGuard {
         evict(map);
     }
 
+    /** Bounds the 30 s duplicate-fingerprint table (keys are never evicted; see decide()). */
     private <V> void evict(LinkedHashMap<String, V> map) {
         Iterator<String> it = map.keySet().iterator();
+        int dropped = 0;
         while (map.size() > maxEntries && it.hasNext()) {
             it.next();
             it.remove();
+            dropped++;
         }
+        if (dropped > 0) logger.warn("Billed tool duplicate table full: dropped {} unexpired fingerprint(s)", dropped);
     }
 
     synchronized int size() {

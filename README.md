@@ -872,6 +872,9 @@ Fully quit and reopen Claude Desktop so CoWork picks up the server. Keep the loc
 - [ ] **Server**: Application running on port 8080
 - [ ] **Firewall**: Ports 80, 443, and 8080 open
 - [ ] **Monitoring**: Health checks and logging configured
+- [ ] **`CALLBACK_HASH_KEY`**: set to a fixed random secret (32+ bytes, e.g. `openssl rand -base64 48`), the same on every
+  instance. Without it the server uses a random key per process (startup WARN), and `exotel_sms_get_delivery_status`
+  cannot find SMS sent before a restart or by another instance.
 
 #### Audio Service Requirements
 

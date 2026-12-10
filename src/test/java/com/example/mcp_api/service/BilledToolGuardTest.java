@@ -188,6 +188,20 @@ class BilledToolGuardTest {
     }
 
     @Test
+    void aFullKeyTableRefusesNewKeysAndNeverEvictsALiveOne() {
+        BilledToolGuard.Decision first = guard.begin("acct:B", "exotel_sms_send_single", sms("+919000000000", "first"));
+        assertTrue(first.proceed()); // still in flight
+        for (int i = 1; i < 100; i++) {
+            guard.begin("acct:A", "exotel_sms_send_single", sms("+91" + (9_100_000_000L + i), "k" + i)).complete("r" + i);
+        }
+        BilledToolGuard.Decision overflow = guard.begin("acct:A", "exotel_sms_send_single", sms("+919200000000", "new"));
+        assertFalse(overflow.proceed());
+        assertTrue(overflow.response().contains("Nothing was sent"));
+        // B's in-flight key survived: its retry is still refused, never sent twice.
+        assertFalse(guard.begin("acct:B", "exotel_sms_send_single", sms("+919000000000", "first")).proceed());
+    }
+
+    @Test
     void storedResultsAreCapped() {
         BilledToolGuard.Decision first = guard.begin("acct:A", "exotel_legs_call_bot", sms("+919999999999", "big"));
         first.complete("x".repeat(5_000));
