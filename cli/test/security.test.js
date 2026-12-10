@@ -516,3 +516,10 @@ test('doctor: relay dist-tags and ranges that can resolve below 0.3.0 are flagge
   for (const spec of ['beta', '0.2', '^0.2.0', '~0.2.0', '0.2.0', 'next', '0.x']) assert.ok(relaySpecUnsafe(spec), spec);
   for (const spec of ['latest', '0.3.0', '^0.3.0', '>=0.3.1', '1.0.0']) assert.ok(!relaySpecUnsafe(spec), spec);
 });
+
+test('doctor: an account override is flagged on a relay pinned to a dist-tag too', () => {
+  const clients = require('../lib/clients');
+  const f = path.join(tmp(), 'mcp.json');
+  fs.writeFileSync(f, JSON.stringify({ mcpServers: { exotel: { command: 'npx', args: ['-y', 'exotel-cli@beta', 'mcp', 'proxy'], env: { EXOTEL_AUTH_JSON: '{}' } } } }));
+  assert.deepStrictEqual(clients.credentialEnvInConfigs([f]), [{ file: f, keys: ['EXOTEL_AUTH_JSON'] }]);
+});

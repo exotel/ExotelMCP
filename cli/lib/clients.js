@@ -104,6 +104,13 @@ function relayInfo(command, args) {
   return null;
 }
 const isOwnRelay = (command, args) => relayInfo(command, args) !== null;
+/** Any Exotel relay entry, whatever version spec or flags it uses (for doctor checks, not for refreshing). */
+const isAnyRelay = (command, args) => {
+  const a = [command, ...(Array.isArray(args) ? args : [])].map((x) => String(x == null ? '' : x));
+  const runsCli = a.some((x) => /^exotel-cli(@\S*)?$/.test(x)) || /^exotel(\.cmd)?$/i.test(path.basename(a[0] || ''));
+  const i = a.indexOf('mcp');
+  return runsCli && i >= 0 && a[i + 1] === 'proxy';
+};
 const requestedScope = (s) => (s === 'project' ? 'project' : s === 'local' ? 'local' : 'user');
 
 /** Semver precedence: -1 / 0 / 1. Build metadata (+…) is ignored; pre-release identifiers compare per semver. */
@@ -498,7 +505,7 @@ function relayCredentialKeys(text, file) {
     }
     for (const b of blocks) {
       const c = parseTomlCommand(b.lines);
-      if (!c.command || !isOwnRelay(c.command, c.args)) continue;
+      if (!c.command || !isAnyRelay(c.command, c.args)) continue;
       for (const sub of blocks.filter((x) => x.header === b.header || x.header.startsWith(`${b.header}.`))) {
         for (const l of sub.lines) {
           for (const m of l.matchAll(/"?(EXOTEL_[A-Z_]+)"?\s*=/g)) if (CREDENTIAL_ENV.test(m[1])) keys.add(m[1]);
@@ -511,7 +518,7 @@ function relayCredentialKeys(text, file) {
   try { cfg = JSON.parse(text); } catch { return []; }
   const walk = (node, depth) => {
     if (!node || typeof node !== 'object' || depth > 8) return;
-    if (typeof node.command === 'string' && isOwnRelay(node.command, Array.isArray(node.args) ? node.args : [])
+    if (typeof node.command === 'string' && isAnyRelay(node.command, Array.isArray(node.args) ? node.args : [])
         && node.env && typeof node.env === 'object') {
       for (const k of Object.keys(node.env)) if (CREDENTIAL_ENV.test(k)) keys.add(k);
     }
