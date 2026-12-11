@@ -368,10 +368,13 @@ public class ExotelCredentialVerifier {
             }
         }
         if (!incomplete.isEmpty()) return rejected(String.join(" ", incomplete));
+        String tenantProblem = toolsServerTenantProblem(creds, present);
+        if (tenantProblem != null) return rejected(tenantProblem);
 
         Attempt attempt = new Attempt(client);
         Result unavailable = null;
         boolean anyVerified = false;
+        java.util.Set<String> proven = new java.util.LinkedHashSet<>();
         List<String> unverifiable = new ArrayList<>();
         List<String> switchedOff = new ArrayList<>();
         try {
@@ -398,7 +401,12 @@ public class ExotelCredentialVerifier {
                                     set.describe() + " could not be verified", 0);
                         }
                     }
-                    case VALID -> anyVerified = true;
+                    // The Tools Server cannot vouch for a caller: it does not tie keys to tenants.
+                    case VALID -> {
+                        anyVerified |= set != CredentialSet.TOOLS_SERVER;
+                        String id = provenAccountId(set, creds);
+                        if (id != null) proven.add(id);
+                    }
                     case THROTTLED -> throw new IllegalStateException("a probe never returns THROTTLED");
                 }
             }
@@ -419,7 +427,44 @@ public class ExotelCredentialVerifier {
             return rejected(String.join("; ", unverifiable) + " cannot be used alone because Exotel offers no safe way to "
                     + "verify them. Add a verifiable set such as token + account_sid.");
         }
+        if (present.contains(CredentialSet.TOOLS_SERVER) && !toolsServerBases.isEmpty()
+                && !proven.contains(creds.effectiveToolsServerTenantId())) {
+            return rejected(TENANT_NOT_OWN);
+        }
+        creds.setProvenAccountIds(proven);
         return Result.VALID;
+    }
+
+    /**
+     * The Tools Server accepts any tenant id with any valid key, so a caller could act on another account's tools.
+     * The tenant must therefore equal an account id that the core or VoiceBot API verifies in this same request.
+     */
+    private String toolsServerTenantProblem(AuthCredentials creds, List<CredentialSet> present) {
+        if (!present.contains(CredentialSet.TOOLS_SERVER) || toolsServerBases.isEmpty()) return null;
+        // Early refusal before any probe; the final check after probing uses only the ids actually accepted.
+        java.util.Set<String> candidates = new java.util.LinkedHashSet<>();
+        if (creds.hasCoreExotelCredentials()) candidates.add(creds.getAccountSid());
+        if (creds.hasCallsCredentials()) candidates.add(creds.getCallsAccountId());
+        // voicebot_account_id counts only when the VoiceBot API checks it in this request (product switched on).
+        if (!voicebotBases.isEmpty() && (creds.hasVoicebotCredentials() || creds.isComplete(CredentialSet.ADMIN))) {
+            candidates.add(creds.getVoicebotAccountId());
+        }
+        return candidates.contains(creds.effectiveToolsServerTenantId()) ? null : TENANT_NOT_OWN;
+    }
+
+    static final String TENANT_NOT_OWN = "Tools Server credentials need the tenant to be your own account: "
+            + "tools_server_tenant_id (or voicebot_account_id) must equal an account verified in the same header "
+            + "(the account_sid of token + account_sid, the calls_account_id of calls_*, or the voicebot_account_id of "
+            + "voicebot_* or admin_*).";
+
+    /** The account id a VALID probe of this set proves (the backend ties the key to that account), or null. */
+    private static String provenAccountId(CredentialSet set, AuthCredentials c) {
+        return switch (set) {
+            case CORE -> c.getAccountSid();
+            case CALLS -> c.getCallsAccountId();
+            case VOICEBOT, ADMIN -> c.getVoicebotAccountId();
+            default -> null;
+        };
     }
 
     /** Test entry point with a fixed client key; production calls {@link #verify(AuthCredentials, String)}. */

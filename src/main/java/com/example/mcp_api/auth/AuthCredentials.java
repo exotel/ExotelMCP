@@ -217,7 +217,8 @@ public class AuthCredentials {
 
             creds.parsed = true;
         } catch (Exception e) {
-            logger.debug("Could not parse Authorization header as JSON: {}", e.getMessage());
+            // The parser's message can quote part of the header (credentials), so only its type is logged
+            logger.debug("Could not parse Authorization header as JSON: {}", e.getClass().getSimpleName());
             creds.parsed = false;
         }
 
@@ -380,6 +381,31 @@ public class AuthCredentials {
             present.add(CredentialSet.AI_ASSIST);
         }
         return present;
+    }
+
+    /**
+     * The Tools Server tenant the tools act on: tools_server_tenant_id, else voicebot_account_id.
+     * The Tools Server does not tie an API key to a tenant, so this value must match an account that another
+     * backend has verified (see {@link #accountIdsVerifiedElsewhere()}).
+     */
+    public String effectiveToolsServerTenantId() {
+        return toolsServerTenantId != null ? toolsServerTenantId : voicebotAccountId;
+    }
+
+    /**
+     * Account ids a backend that ties the key to the account actually accepted in this request (core, Calls,
+     * VoiceBot or Admin API), as recorded by ExotelCredentialVerifier. Empty until verified. Never anything only the
+     * Tools Server checked, and never an id whose product was switched off and so not probed.
+     */
+    private volatile java.util.Set<String> provenAccountIds = java.util.Set.of();
+
+    public java.util.Set<String> accountIdsVerifiedElsewhere() {
+        return provenAccountIds;
+    }
+
+    /** Called by ExotelCredentialVerifier once the request's credentials are verified. */
+    public void setProvenAccountIds(java.util.Set<String> ids) {
+        provenAccountIds = ids == null ? java.util.Set.of() : java.util.Set.copyOf(ids);
     }
 
     /** True if the given set has every field it needs. */

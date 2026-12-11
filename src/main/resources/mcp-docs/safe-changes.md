@@ -4,7 +4,7 @@ title: Safe changes and rollback
 description: What each write affects beyond the object you change, what to save before it, and how to roll it back.
 tools: exotel_voicebot_bot_version_promote, exotel_voicebot_bot_traffic_set, exotel_voicebot_persona_update, exotel_voicebot_delete, exotel_voicebot_te_route_update, exotel_voicebot_te_route_delete, exotel_tools_server_tool_update, exotel_tools_server_table_delete, exotel_tools_server_table_row_delete, exotel_tools_server_corpus_delete, exotel_tools_server_corpus_documents_update
 ---
-Many objects are shared across bots. A write that looks local can change every bot in the account that uses the same assistant, persona, tool, table, corpus or route. Before any LIVE or DESTRUCTIVE call (see `start`), find who else uses the object, save what you need to undo it, and get the user's yes.
+Many objects are shared across bots. A write that looks local can change every bot in the account that uses the same assistant, persona, tool, table, corpus or route. Before any LIVE or DESTRUCTIVE call (see `start`), find who else uses the object, save what you need to undo it, and get the user's yes. Every delete below returns `CONFIRM_REQUIRED` with a `preview` of the object until it is called with `confirm=true`.
 
 ## Blast radius of each write
 

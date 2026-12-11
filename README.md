@@ -286,7 +286,8 @@ Send an SMS to +919999999999 with message "Hello from Claude!" using DLT templat
 ```
 
 #### Send Bulk SMS (Same Message)
-Send the same message to multiple recipients at once.
+Send the same message to multiple recipients at once. Both bulk SMS tools take at most 100 recipients per call
+(server setting `SMS_BULK_MAX_RECIPIENTS`); split larger lists into several calls.
 
 **Example**: 
 ```
@@ -669,6 +670,13 @@ The Exotel MCP Server uses secure token-based authentication. All your Exotel cr
 - **User Isolation**: Each user's data is kept separate and secure
 - **DLT Compliance**: Built-in support for DLT (Distributed Ledger Technology) requirements for SMS in India
 
+### Spend and safety guards
+
+- **Duplicate sends**: the billed tools (`exotel_sms_send_*`, `exotel_whatsapp_send_message`, `exotel_voice_call_initiate`, `exotel_voice_connect_two_numbers`, `exotel_voice_connect_to_call_flow`, `exotel_connect_voice_ai`, `exotel_engage_create_sms_campaign`, `exotel_voicebot_place_call`, `exotel_legs_dial`, `exotel_legs_call_bot`) take an optional `idempotency_key`. The same account repeating a key within 10 minutes gets the first result back and nothing is sent again; the same key with other arguments is refused. Without a key, the exact same request from the same account is refused as an accidental retry while the first is still running and for 30 seconds after it finished; send it again on purpose with a new `idempotency_key`. A request that sent nothing (validation error, missing credentials, an Exotel 4xx) is forgotten, so a corrected retry runs (and its key is not replayed); after a timeout or 5xx the same key is refused instead of replayed, so check the call or SMS status first. The state is in memory per server instance (behind a load balancer, a retry that lands on another instance is not caught) One account may hold at most 200 live keys and 200 recent sends per instance; beyond that its new billed requests are refused (nothing sent) until older ones age out, so one account cannot block the others (`BILLED_IDEMPOTENCY_WINDOW_SECONDS`, `BILLED_DUPLICATE_WINDOW_SECONDS`, `BILLED_MAX_ENTRIES`, `BILLED_MAX_PER_ACCOUNT`).
+- **Bulk SMS cap**: at most `SMS_BULK_MAX_RECIPIENTS` (default 100) recipients per bulk SMS call.
+- **Deletes need `confirm=true`**: `exotel_voicebot_delete`, `exotel_tools_server_table_delete`, `exotel_tools_server_table_row_delete` and `exotel_tools_server_corpus_delete` return a `CONFIRM_REQUIRED` preview of what would be deleted until they are called with `confirm=true`. The flag is set by the agent, so it is a prompt for the agent to ask the user, not proof that a person approved.
+- **Untrusted text is marked**: transcripts and insights (`exotel_voicebot_conversations_list`), CQA interactions and analyses (`exotel_cqa_get_interaction`, `exotel_cqa_get_analysis`, `exotel_cqa_list_analyses`) and Tools Extension traces and route output (`exotel_voicebot_te_runs_get`, `exotel_voicebot_te_route_test`) wrap free text in `<untrusted_content source="...">` tags and add an `untrusted_content_notice` field. The JSON keeps its keys and types; ids, enums and timestamps are not wrapped.
+
 ### Login rules
 
 Every request is checked before any tool runs.
@@ -809,6 +817,14 @@ Or with Docker Compose:
 docker compose up --build
 ```
 
+Upgrading an existing Compose install: the image now runs as the non-root user 10001, but `mcp-data` and
+`mcp-logs` volumes created by an older image are owned by root, so the server cannot write its H2 database.
+Hand them to user 10001 once, before the first start of the new image:
+
+```bash
+docker compose run --rm --no-deps --user 0 --entrypoint chown exotel-mcp -R 10001:10001 /app/data /app/logs
+```
+
 **Cursor** — add to `~/.cursor/mcp.json` (reload window after saving):
 
 ```json
@@ -856,6 +872,9 @@ Fully quit and reopen Claude Desktop so CoWork picks up the server. Keep the loc
 - [ ] **Server**: Application running on port 8080
 - [ ] **Firewall**: Ports 80, 443, and 8080 open
 - [ ] **Monitoring**: Health checks and logging configured
+- [ ] **`CALLBACK_HASH_KEY`**: set to a fixed random secret (32+ bytes, e.g. `openssl rand -base64 48`), the same on every
+  instance. Without it the server uses a random key per process (startup WARN), and `exotel_sms_get_delivery_status`
+  cannot find SMS sent before a restart or by another instance.
 
 #### Audio Service Requirements
 

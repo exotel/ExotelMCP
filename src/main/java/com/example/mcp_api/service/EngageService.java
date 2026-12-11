@@ -1,5 +1,6 @@
 package com.example.mcp_api.service;
 
+import com.example.mcp_api.util.LogRedact;
 import com.example.mcp_api.auth.AuthContext;
 import com.example.mcp_api.auth.AuthCredentials;
 import org.slf4j.Logger;
@@ -49,15 +50,6 @@ public class EngageService {
     @Value("${exotel.engage.base.url:https://engage.exotel.com}")
     private String engageBaseUrl;
 
-    @Value("${exotel.calls.api.key:}")
-    private String defaultCallsApiKey;
-
-    @Value("${exotel.calls.api.token:}")
-    private String defaultCallsApiToken;
-
-    @Value("${exotel.calls.account.sid:}")
-    private String defaultCallsAccountId;
-
     @jakarta.annotation.PostConstruct
     void initRestTemplate() {
         this.restTemplate = createRestTemplate(sslVerify);
@@ -91,27 +83,22 @@ public class EngageService {
     private String getCallsApiKey() {
         AuthCredentials creds = AuthContext.current();
         String val = creds.getCallsApiKey();
-        if (val != null && !val.isBlank()) return val;
-        if (defaultCallsApiKey != null && !defaultCallsApiKey.isBlank()) return defaultCallsApiKey;
-        return null;
+        return val != null && !val.isBlank() ? val : null;
     }
 
     private String getCallsApiToken() {
         AuthCredentials creds = AuthContext.current();
         String val = creds.getCallsApiToken();
-        if (val != null && !val.isBlank()) return val;
-        if (defaultCallsApiToken != null && !defaultCallsApiToken.isBlank()) return defaultCallsApiToken;
-        return null;
+        return val != null && !val.isBlank() ? val : null;
     }
 
     private String getAccountSid() {
         AuthCredentials creds = AuthContext.current();
-        // Prefer CPaaS account_sid for Engage (messaging account); then calls_* / env defaults
+        // Prefer CPaaS account_sid for Engage (messaging account); then calls_*. Never a server default.
         String cpaasSid = creds.getAccountSid();
         if (cpaasSid != null && !cpaasSid.isBlank()) return cpaasSid;
         String callsAccount = creds.getCallsAccountId();
         if (callsAccount != null && !callsAccount.isBlank()) return callsAccount;
-        if (defaultCallsAccountId != null && !defaultCallsAccountId.isBlank()) return defaultCallsAccountId;
         return null;
     }
 
@@ -314,13 +301,15 @@ public class EngageService {
     }
 
     private String errorMsg(String method, HttpClientErrorException e) {
-        logger.error("{} API error: {} - {}", method, e.getStatusCode(), e.getResponseBodyAsString());
+        logger.error("{} API error: {} - {}", method, e.getStatusCode(), LogRedact.size(e.getResponseBodyAsString()));
+        logger.debug("{} API error body: {}", method, LogRedact.snippet(e.getResponseBodyAsString()));
         return "Error " + e.getStatusCode().value() + ": " + method + " request failed — "
                 + truncateForClient(e.getResponseBodyAsString());
     }
 
     private String serverErrorMsg(String method, HttpServerErrorException e) {
-        logger.error("{} server error: {} - {}", method, e.getStatusCode(), e.getResponseBodyAsString());
+        logger.error("{} server error: {} - {}", method, e.getStatusCode(), LogRedact.size(e.getResponseBodyAsString()));
+        logger.debug("{} server error body: {}", method, LogRedact.snippet(e.getResponseBodyAsString()));
         return "Error " + e.getStatusCode().value() + ": " + method + " — upstream service unavailable";
     }
 

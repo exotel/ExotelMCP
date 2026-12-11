@@ -43,7 +43,7 @@ Route tools also use the voicebot key, token and account SID.
 |---|---|---|
 | `tools_server_api_key` | `voicebot_api_key` | Key for the Tools Server. |
 | `tools_server_api_token` | `voicebot_api_token` | Token for that key. |
-| `tools_server_tenant_id` | `voicebot_account_id` | Tenant id. It must be the account SID, because live calls look tools up by the account SID. |
+| `tools_server_tenant_id` | `voicebot_account_id` | Tenant id. It must be the account SID, because live calls look tools up by the account SID. The server refuses any other value: it must equal the `account_sid` (with `token`) or the `voicebot_account_id` of a complete `voicebot_*` set in the same header, and `tools_server_*` alone cannot log in. |
 | `tools_server_base_url` | set by the server operator | Leave it out: the server uses the Tools Server base its operator configured, in the same environment as the voicebot base. Send it only if it **equals** a configured base; any other value is refused with HTTP 400 at login and refuses every tool in the session. |
 
 Leave all four out in the normal case.
@@ -101,7 +101,7 @@ If the client can expand environment variables in headers, keep the envelope in 
 1. Credentials come only from the Authorization envelope. Never ask the user to paste a key into chat.
 2. Never put a key, token or password into a prompt, greeting, agent instruction, tool definition, Tools Extension YAML, webhook URL, table row or corpus document. Those are stored as plain configuration and are visible to anyone who can read the bot.
 3. Never print, log or repeat credential values. Voicebot tool results already show secret fields as redacted; do not try to recover them.
-4. The builder tools (`exotel_voicebot_bot_create`, `get_details`, `update_config`, versions, promote, traffic, `assistant_create`, catalogues, conversations and the route tools) use only the envelope and never a server default. A missing field gives `MISSING_CREDENTIALS`.
+4. Every tool uses only the envelope and never a server default. A missing field gives `MISSING_CREDENTIALS` from the builder tools (`exotel_voicebot_bot_create`, `get_details`, `update_config`, versions, promote, traffic, `assistant_create`, catalogues, conversations and the route tools) and a "Missing ... credentials" message from the others. `voicebot_account_id` alone is not a credential: it must come with `voicebot_api_key` and `voicebot_api_token`.
 5. One envelope is one account. To work on another account, the user changes the connection; do not mix accounts in one task.
 
 ## Checking the envelope

@@ -31,7 +31,7 @@ import java.util.Map;
  *
  * Requests whose raw path contains traversal or ambiguity markers (.., ;, //, \\, %2e, %2f, %5c) are
  * rejected with 400 before anything else. There are no public callback paths (MSG-2804, VO-6235:
- * call and SMS status are read live from Exotel); only CORS preflights are skipped.
+ * call and SMS status are read live from Exotel); only CORS preflights and GET/HEAD /healthz are skipped.
  */
 @Component
 @Order(1)
@@ -40,6 +40,9 @@ public class AuthFilter implements Filter {
     private static final Logger logger = LoggerFactory.getLogger(AuthFilter.class);
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
+
+    /** Liveness probe for the container HEALTHCHECK (served by StreamableHttpConfig as a constant "ok"). */
+    public static final String HEALTH_PATH = "/healthz";
 
     private final ExotelCredentialVerifier verifier;
 
@@ -59,7 +62,7 @@ public class AuthFilter implements Filter {
                 return;
             }
 
-            if (isPublic(httpRequest) || isWellKnownProbe(httpRequest)) {
+            if (isPublic(httpRequest) || isWellKnownProbe(httpRequest) || isHealthCheck(httpRequest)) {
                 chain.doFilter(request, response);
                 return;
             }
@@ -175,6 +178,15 @@ public class AuthFilter implements Filter {
         String servletPath = request.getServletPath() == null ? "" : request.getServletPath();
         String pathInfo = request.getPathInfo() == null ? "" : request.getPathInfo();
         return (servletPath + pathInfo).startsWith("/.well-known/");
+    }
+
+    /** GET/HEAD of exactly /healthz (the container health check) needs no credentials. */
+    private static boolean isHealthCheck(HttpServletRequest request) {
+        String method = request.getMethod();
+        if (!"GET".equalsIgnoreCase(method) && !"HEAD".equalsIgnoreCase(method)) return false;
+        String servletPath = request.getServletPath() == null ? "" : request.getServletPath();
+        String pathInfo = request.getPathInfo() == null ? "" : request.getPathInfo();
+        return HEALTH_PATH.equals(servletPath + pathInfo);
     }
 
     // MSG-2804 removed the last public callback (SMS status is read live from Exotel); only CORS preflights skip auth.

@@ -256,6 +256,8 @@ public class VoiceBotBuilderTools {
             if (invalid != null) return invalid;
             Map<String, Object> wiring = mcpWiringProblem(cfg);
             if (wiring != null) return wiring;
+            Map<String, Object> unsafeUrls = unsafeUrlProblem(OutboundUrlGuard.configUrlProblems(cfg));
+            if (unsafeUrls != null) return unsafeUrls;
             Map<String, Object> agentTools = agentToolsProblem(cfg);
             if (agentTools != null) return agentTools;
             List<String> warnings = new ArrayList<>(tagWarnings(cfg));
@@ -357,6 +359,8 @@ public class VoiceBotBuilderTools {
             if (invalid != null) return invalid;
             Map<String, Object> wiring = mcpWiringProblem(data);
             if (wiring != null) return wiring;
+            Map<String, Object> unsafeUrls = unsafeUrlProblem(OutboundUrlGuard.configUrlProblems(data));
+            if (unsafeUrls != null) return unsafeUrls;
             Map<String, Object> agentTools = agentToolsProblem(data);
             if (agentTools != null) return agentTools;
 
@@ -527,6 +531,8 @@ public class VoiceBotBuilderTools {
             if (invalid != null) return invalid;
             Map<String, Object> wiring = mcpWiringProblem(assistant);
             if (wiring != null) return wiring;
+            Map<String, Object> unsafeUrls = unsafeUrlProblem(OutboundUrlGuard.configUrlProblems(assistant));
+            if (unsafeUrls != null) return unsafeUrls;
             Map<String, Object> agentTools = agentToolsProblem(assistant);
             if (agentTools != null) return agentTools;
             List<String> warnings = new ArrayList<>(tagWarnings(assistant));
@@ -1872,6 +1878,22 @@ public class VoiceBotBuilderTools {
         return y;
     }
 
+    /** An UNSAFE_URL error listing every rejected URL, or null when there is none. */
+    static Map<String, Object> unsafeUrlProblem(List<String> problems) {
+        if (problems.isEmpty()) return null;
+        Map<String, Object> e = error("UNSAFE_URL", "These URLs are not accepted: " + problems + ".",
+                "Use a public https:// URL with a host name (webhooks may also use http://). Private, loopback, "
+              + "link-local and cloud metadata addresses, localhost, internal names and user:password@ are refused.",
+                null, null);
+        e.put("unsafe_urls", problems);
+        return e;
+    }
+
+    private static void requireSafeTeYaml(String yaml) {
+        Map<String, Object> e = unsafeUrlProblem(OutboundUrlGuard.camelYamlProblems(yaml));
+        if (e != null) throw new ToolError(e);
+    }
+
     private static List<String> yamlTagWarnings(String yaml) {
         Matcher m = TAG_PATTERN.matcher(yaml);
         if (!m.find()) return List.of();
@@ -1954,6 +1976,7 @@ public class VoiceBotBuilderTools {
             String method = requireTeMethod(httpMethod);
             String suffix = requireTePathSuffix(pathSuffix);
             String y = requireYaml(yaml);
+            requireSafeTeYaml(y);
             TeConn te = teConnection();
             ObjectNode body = MAPPER.createObjectNode().put("name", n).put("http_method", method)
                     .put("path_suffix", suffix).put("yaml", y)
@@ -1990,6 +2013,7 @@ public class VoiceBotBuilderTools {
         return run("exotel_voicebot_te_route_update", () -> {
             requireId(routeId, "routeId");
             String y = requireYaml(yaml);
+            requireSafeTeYaml(y);
             String method = trimToNull(httpMethod) == null ? null : requireTeMethod(httpMethod);
             String suffix = trimToNull(pathSuffix) == null ? null : requireTePathSuffix(pathSuffix);
             TeConn te = teConnection();
@@ -2068,7 +2092,17 @@ public class VoiceBotBuilderTools {
             TeConn te = teConnection();
             ObjectNode envelope = MAPPER.createObjectNode();
             envelope.put("body", bodyJson == null ? "" : toJson(parseJsonArg(bodyJson, "bodyJson")));
-            if (headersJson != null) envelope.set("headers", requireObject(parseJsonArg(headersJson, "headersJson"), "headersJson"));
+            if (headersJson != null) {
+                JsonNode headers = requireObject(parseJsonArg(headersJson, "headersJson"), "headersJson");
+                // Camel* headers steer the route itself (CamelHttpUri replaces the target URL): never from a test call.
+                headers.fieldNames().forEachRemaining(k -> {
+                    if (k.regionMatches(true, 0, "camel", 0, 5)) {
+                        logger.info("TE route test refused: Camel header in headersJson");
+                        throw new IllegalArgumentException("headersJson must not set Camel headers ('" + k + "'); they control the route itself");
+                    }
+                });
+                envelope.set("headers", headers);
+            }
             if (queryParamsJson != null) envelope.set("query_params", requireObject(parseJsonArg(queryParamsJson, "queryParamsJson"), "queryParamsJson"));
             Upstream up = send(HttpMethod.POST, teUri(te, null, "routes", routeId.trim(), "runs"), te.conn(), envelope);
             Map<String, Object> out = up.status() >= 400 ? upstreamError(up.status(), up.body()) : ok(up.status());

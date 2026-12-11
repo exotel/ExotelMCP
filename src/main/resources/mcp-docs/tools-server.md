@@ -103,7 +103,7 @@ the tool fail at call start, so detach it first. There is no tool delete.
 | List rows | `exotel_tools_server_table_row_list(tableId, limit, offset)`, limit 1-500, default 50 |
 | Update row | `exotel_tools_server_table_row_update(tableId, rowId, dataJson)` **replaces the whole row**: columns you leave out become null. Read the row first and send every column |
 | Update table | `exotel_tools_server_table_update`: `columnsJson` replaces the whole column list; existing rows are not rewritten |
-| Delete | `exotel_tools_server_table_delete` deactivates every tool on the table, so bots using them fail at call start. Get the user's explicit yes, naming the bots |
+| Delete | `exotel_tools_server_table_delete` deactivates every tool on the table, so bots using them fail at call start. Without `confirm=true` it returns a `CONFIRM_REQUIRED` preview of the table; show it, get the user's explicit yes naming the bots, then call again with `confirm=true`. `exotel_tools_server_table_row_delete` works the same way |
 
 After a table delete: new table, rows, then a **new version of the old tool** with the new
 `data_table_id`; test and activate. Agents need no change.
@@ -127,7 +127,8 @@ case. Store keys such as phone numbers in one format.
    user's yes first. Adding alone needs no confirm. The corpus goes to `updating`, then `ready` or `failed`; every
    bot using it answers from the new content once ready.
 5. **Delete:** `exotel_tools_server_corpus_delete` is permanent and does not check whether a bot
-   uses the corpus; those knowledge_base tools then return nothing. Confirm with the user first.
+   uses the corpus; those knowledge_base tools then return nothing. Without `confirm=true` it only
+   returns a `CONFIRM_REQUIRED` preview of the corpus: show it and get the user's yes first.
 
 Uploads load the tools-server: batch documents and upload outside busy hours.
 
