@@ -421,7 +421,8 @@ test('voice-ai connect --via legs: create leg; on leg_answered send StartStream 
     '--stream-url', 'wss://bot.example.com/echo?sample-rate=8000&x=1', '--events', 'https://ev.example.com/events', '--listen', '8787', '--dry-run']);
   assert.strictEqual(r.code, 0, r.stdout);
   assert.strictEqual(r.json.steps[0].request.url, 'https://cpaas-api.in.exotel.com/v2/accounts/acme1/legs');
-  assert.strictEqual(r.json.steps[0].request.body.leg_event_endpoint, 'https://ev.example.com/events');
+  // --listen: the local receiver is locked with a secret path token, which the CLI puts in the URL it registers.
+  assert.strictEqual(r.json.steps[0].request.body.leg_event_endpoint, 'https://ev.example.com/<events-token>/events');
   assert.deepStrictEqual(r.json.steps.map((s) => s.when), ['now', 'on leg_answered']);
   assert.strictEqual(r.json.steps[1].request.body.exoml, '<Flow><StartStream streamType="bidirectional" streamUrl="wss://bot.example.com/echo?sample-rate=8000&amp;x=1"/></Flow>');
   assert.strictEqual((await cli(['voice-ai', 'connect', '--via', 'legs', '--to', '+919876543210', '--exophone', '08000000001', '--stream-url', 'wss://x'])).code, 2, 'the Legs API needs an event endpoint: --events is required');
@@ -456,11 +457,11 @@ test('leg one-liners build valid ExoML for every documented action', async () =>
 });
 
 test('leg inbound gives support steps (no undocumented API call); bridge rejects leg-only actions', async () => {
-  const r = await cli(['leg', 'inbound', '--number', '08000000001', '--events', 'https://ev.example.com/events']);
+  const r = await cli(['leg', 'inbound', '--number', '08000000001', '--events', 'https://ev.example.com/events', '--dry-run']);
   assert.strictEqual(r.code, 0);
   assert.strictEqual(r.json.viaSupport, true);
   assert.strictEqual(r.json.request, undefined);
-  assert.match(r.json.steps.join('\n'), /Exotel support to attach 08000000001 to your HTTPS event endpoint https:\/\/ev\.example\.com\/events/);
+  assert.match(r.json.steps.join('\n'), /Exotel support to attach 08000000001 to your HTTPS event endpoint https:\/\/ev\.example\.com\/<events-token>\/events/);
   const v = await cli(['voice-ai', 'inbound', '--number', '08000000001', '--stream-url', 'wss://bot.example.com/echo', '--events', 'https://ev.example.com/events', '--listen', '8799', '--dry-run']);
   assert.strictEqual(v.json.register, undefined);
   assert.match(v.json.onLegAnswered, /StartStream/);
@@ -778,7 +779,7 @@ test('starter servers survive junk input and refuse requests without the secret'
     }
   }
   // The CLI's own receiver (`exotel events listen`) too.
-  const srv = await events.listen({ port: 0 });
+  const srv = await events.listen({ port: 0, noAuth: true });
   try {
     const { port } = srv.address();
     for (const junk of ['null', '[]', '{bad']) assert.strictEqual((await fetch(`http://127.0.0.1:${port}/`, { method: 'POST', body: junk })).status, 200);
@@ -804,8 +805,11 @@ test('credentials are only ever sent to Exotel over HTTPS', async () => {
     await assert.rejects(new McpClient({ token: 't' }, { url: 'https://evil.example.com/mcp' }).post({ jsonrpc: '2.0', id: 1, method: 'tools/list' }).catch((e) => { throw e; }), /Refusing/);
     await assert.rejects(creds.verify({ api_domain: 'https://evil.example.com', account_sid: 'a', token: 't' }), /Refusing/);
     process.env.EXOTEL_ALLOW_CUSTOM_HOST = '1';
+    assert.throws(() => rest.assertExotelHost('http://127.0.0.1:9999/mcp'), /Refusing/, 'the variable alone never unlocks a custom host');
+    rest.setAllowCustomHost(true);
     rest.assertExotelHost('http://127.0.0.1:9999/mcp');
   } finally {
+    rest.setAllowCustomHost(false);
     if (before === undefined) delete process.env.EXOTEL_ALLOW_CUSTOM_HOST; else process.env.EXOTEL_ALLOW_CUSTOM_HOST = before;
   }
 });
@@ -822,7 +826,7 @@ test('voice-ai connect --wait: a refused call shows Exotel\'s error and exits 1;
   });
   const run = () => new Promise((resolve) => {
     const t0 = Date.now();
-    const p = spawn(process.execPath, [BIN, 'voice-ai', 'connect', '--to', '+919876543210', '--stream-url', 'wss://b.example.com/', '--wait', '--yes', '--json'], {
+    const p = spawn(process.execPath, [BIN, 'voice-ai', 'connect', '--to', '+919876543210', '--stream-url', 'wss://b.example.com/', '--wait', '--yes', '--json', '--allow-custom-host'], {
       env: { ...process.env, EXOTEL_AUTH_JSON: JSON.stringify({ ...AUTH, api_domain: `http://127.0.0.1:${srv.address().port}` }), EXOTEL_ALLOW_CUSTOM_HOST: '1', EXOTEL_CONFIG_DIR: '/nonexistent' },
     });
     let out = '';

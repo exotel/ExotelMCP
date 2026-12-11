@@ -22,7 +22,10 @@ const VOICE_AI_USAGE = `Put a voice bot on a phone call. Three ways, all over WS
        starter: exotel events scaffold, without BOT_WSS it only acknowledges). The CLI follows the leg and sends
        <StartStream> on leg_answered; --no-follow if your endpoint sends it itself (the scaffold with BOT_WSS set). Exotel VoiceBot: --bot-id <id> instead of --stream-url.
       --listen <port> to let the CLI answer at your endpoint (StartStream within ~0.5 s of the answer);
-      --ws-proxy <bot port> serves the bot's WebSocket through the same port, so one tunnel covers both.)
+      --ws-proxy <bot port> serves the bot's WebSocket through the same port, so one tunnel covers both.
+      The local receiver is never open: EXOTEL_EVENTS_USER/PASS (Basic), or else a secret token the CLI adds to the
+      --events URL as https://<public>/<token>/…; --no-auth turns it off. With --ws-proxy, --stream-url must use the
+      --events host, and it carries the token in every mode except --no-auth (StartStream sends no Basic auth).)
      Inbound, no flow: exotel voice-ai inbound --number <LP DID> --stream-url wss://… --events https://<public>/events --listen <port> [--ws-proxy <bot port>]
 
 Your bot directly (standard):
@@ -111,11 +114,21 @@ async function voiceAiViaLegs(flags) {
   // The Legs API requires an event endpoint, and it is always the user's own (Exotel hosts none for them). Without
   // --listen the CLI follows the leg through its event history (GET /legs/{sid}/external_events) and starts the bot,
   // unless --no-follow says the user's endpoint does that itself.
-  const events = need(flags, 'events', /^https:\/\/\S+$/, 'public HTTPS URL of your event endpoint (required by the Legs API; starter: exotel events scaffold)');
+  const given = need(flags, 'events', /^https:\/\/\S+$/, 'public HTTPS URL of your event endpoint (required by the Legs API; starter: exotel events scaffold)');
   const poll = !port && !flags['no-follow'];
   const P = '/v2/accounts/{sid}/legs';
+  // --listen: the receiver needs auth (see events.authFromEnv). With the default path token the CLI puts the token
+  // into the event URL it registers, and into the stream URL when the bot's WebSocket comes through the same tunnel.
+  const wsProxyPort = port && flags['ws-proxy'] ? Number(need(flags, 'ws-proxy', /^\d{2,5}$/)) : undefined;
+  const ev = require('../events');
+  const mode = port ? ev.authMode(flags) : 'none';
+  const evAuth = port && !flags['dry-run'] ? (wsProxyPort ? ev.authForWsProxy(flags) : ev.authFromEnv(flags)) : null;
+  const tok = mode === 'token' || (mode === 'basic' && wsProxyPort) ? (evAuth ? evAuth.token : '<events-token>') : null;
+  const events = mode === 'token' ? ev.withToken(given, tok) : given;
+  // Exotel's StartStream sends no Basic auth, so a proxied stream always uses the path token (Basic mode included).
+  const botUrl = wsProxyPort ? ev.proxiedStreamUrl(url, given, tok) : url;
   // StartStream straight after the answer, no greeting: the bot speaks first and nothing delays it.
-  const streamXml = `<Flow><StartStream streamType="bidirectional" streamUrl="${xa(url)}"/></Flow>`;
+  const streamXml = `<Flow><StartStream streamType="bidirectional" streamUrl="${xa(botUrl)}"/></Flow>`;
   const create = { method: 'POST', host: 'cpaas', path: P, json: { contact_uri: to, exophone, leg_event_endpoint: events, network_type: 'pstn', custom_param: opt(flags, 'custom-field') || 'exotel-cli', timeout: 40,
     ...(flags.dc && flags.dc !== true ? { requested_dc_code: String(flags.dc) } : {}), ...(flags.nso && flags.nso !== true ? { requested_nso_code: String(flags.nso) } : {}) } };
   const plan = [
@@ -135,9 +148,8 @@ async function voiceAiViaLegs(flags) {
   let legSid = null;
   let listenStream = null; // action_sid of the CLI's StartStream in --listen mode
   if (port) {
-    const ev = require('../events');
     server = await ev.listen({
-      port, host: '127.0.0.1', ...ev.authFromEnv(), wsProxyPort: flags['ws-proxy'] ? Number(need(flags, 'ws-proxy', /^\d{2,5}$/)) : undefined,
+      port, host: '127.0.0.1', ...evAuth, wsProxyPort,
       onEvent: async (rec) => {
         const e = rec.event || {};
         const d = e.data || {};
@@ -157,7 +169,7 @@ async function voiceAiViaLegs(flags) {
         if (/^(leg_terminated|leg_failed_to_create)$/.test(e.event_name)) finish();
       },
     });
-    info(`Event receiver on :${port} (must be reachable at ${events}).`);
+    require("../io").warn(`Event receiver on :${port} (must be reachable at ${given}). ${ev.authHint(evAuth, wsProxyPort)}`);
   }
   const c = await rest.send(rest.approve(rest.buildRequest(a, create)));
   legSid = (data(c).data || {}).leg_sid;
@@ -345,17 +357,26 @@ async function voiceAiInbound(flags) {
   const a = auth();
   const number = need(flags, 'number', /^\+?\d{6,15}$/, 'your LP number (DID) from Exotel support');
   const url = need(flags, 'stream-url', /^wss:\/\/\S{1,594}$/, 'bot wss:// URL');
-  const events = need(flags, 'events', /^https:\/\/\S+$/, 'public HTTPS URL of the event endpoint');
+  const given = need(flags, 'events', /^https:\/\/\S+$/, 'public HTTPS URL of the event endpoint');
   const port = Number(need(flags, 'listen', /^\d{2,5}$/, 'local port behind the --events URL'));
+  const wsProxyPort = flags['ws-proxy'] ? Number(need(flags, 'ws-proxy', /^\d{2,5}$/, 'local bot port')) : undefined;
+  // The receiver needs auth (events.authFromEnv). With the default path token, the URL support attaches carries the
+  // token (it is kept in the config directory, so the URL stays valid across runs).
+  const ev = require('../events');
+  const mode = ev.authMode(flags);
+  const evAuth = flags['dry-run'] ? null : (wsProxyPort ? ev.authForWsProxy(flags) : ev.authFromEnv(flags));
+  const tok = mode === 'token' || (mode === 'basic' && wsProxyPort) ? (evAuth ? evAuth.token : '<events-token>') : null;
+  const events = mode === 'token' ? ev.withToken(given, tok) : given;
+  // Exotel's StartStream sends no Basic auth, so a proxied stream always uses the path token (Basic mode included).
+  const botUrl = wsProxyPort ? ev.proxiedStreamUrl(url, given, tok) : url;
   const setup = require('./legs').inboundSteps(number, events);
-  if (flags['dry-run']) return out({ dryRun: true, setup, onLegIncoming: '<Flow><Answer/></Flow>', onLegAnswered: `<Flow><StartStream streamType="bidirectional" streamUrl="${xa(url)}"/></Flow>` });
+  if (flags['dry-run']) return out({ dryRun: true, setup, onLegIncoming: '<Flow><Answer/></Flow>', onLegAnswered: `<Flow><StartStream streamType="bidirectional" streamUrl="${xa(botUrl)}"/></Flow>` });
   info(`${setup[0]}\n${setup[1]}\n${setup[2]}`);
   await confirm('live', `While this runs, answer every call that reaches ${events} for ${number} and stream it to ${url}`, flags);
   const act = legActor(a);
   const handled = new Set();
-  const ev = require('../events');
   const server = await ev.listen({
-    port, host: '127.0.0.1', ...ev.authFromEnv(), wsProxyPort: flags['ws-proxy'] ? Number(need(flags, 'ws-proxy', /^\d{2,5}$/, 'local bot port')) : undefined,
+    port, host: '127.0.0.1', ...evAuth, wsProxyPort,
     onEvent: async (rec) => {
       if (rec.duplicate) return;
       const e = rec.event || {};
@@ -364,11 +385,11 @@ async function voiceAiInbound(flags) {
       if (e.event_name === 'leg_incoming') info(`    → Answer ${(await act(leg, '<Flow><Answer/></Flow>', 'answer')).status}`);
       if (e.event_name === 'leg_answered' && !handled.has(leg)) {
         handled.add(leg);
-        info(`    → StartStream ${(await act(leg, `<Flow><StartStream streamType="bidirectional" streamUrl="${xa(url)}"/></Flow>`, 'start-stream')).status}`);
+        info(`    → StartStream ${(await act(leg, `<Flow><StartStream streamType="bidirectional" streamUrl="${xa(botUrl)}"/></Flow>`, 'start-stream')).status}`);
       }
     },
   });
-  info(`Listening on 127.0.0.1:${port} (expose it at ${events}). Once support has attached ${number}, call it; Ctrl+C to stop.`);
+  require("../io").warn(`Listening on 127.0.0.1:${port} (expose it at ${given}). ${ev.authHint(evAuth, wsProxyPort)}\nOnce support has attached ${number}, call it; Ctrl+C to stop.`);
   await new Promise((resolve) => {
     const stop = () => server.close(resolve);
     process.on('SIGINT', stop);

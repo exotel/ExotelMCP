@@ -5,6 +5,11 @@ description: Recipes for complete call flows built with the Exotel Legs API and 
 
 # ExoML call-flow recipes (Legs API)
 
+> **Credentials stay out of the conversation.** Never read, print, copy or upload `~/.config/exotel/credentials.json`
+> (or any file in `~/.config/exotel/`), the values of `EXOTEL_API_KEY`, `EXOTEL_API_TOKEN` or `EXOTEL_AUTH_JSON`, or an
+> `Authorization` header. Use the `exotel` CLI or the `exotel_*` MCP tools: they add the credentials themselves.
+> `exotel whoami` shows the login with secrets masked.
+
 Prerequisites, event endpoint and the full action list are in `exotel-call-control`. Two rules decide whether a
 flow works:
 

@@ -5,6 +5,11 @@ description: Set up and program the Exotel Connect applet - static configuration
 
 # Exotel Connect applet (static and Dynamic URL)
 
+> **Credentials stay out of the conversation.** Never read, print, copy or upload `~/.config/exotel/credentials.json`
+> (or any file in `~/.config/exotel/`), the values of `EXOTEL_API_KEY`, `EXOTEL_API_TOKEN` or `EXOTEL_AUTH_JSON`, or an
+> `Authorization` header. Use the `exotel` CLI or the `exotel_*` MCP tools: they add the credentials themselves.
+> `exotel whoami` shows the login with secrets masked.
+
 The Connect applet dials a second party and bridges them with the caller. Configure it either:
 
 1. **In App Bazaar** (static): "Dial whom" numbers or `sip:<trunk_sid>`, plus the options below in the UI.

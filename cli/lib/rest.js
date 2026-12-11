@@ -99,28 +99,54 @@ function approve(req) {
 /**
  * Credentials only ever go to Exotel over HTTPS (*.exotel.com / *.exotel.in). A typo, a copied command or a
  * misled agent cannot send the API key and token to another host. Self-hosted MCP or test servers:
- * EXOTEL_ALLOW_CUSTOM_HOST=1.
+ * --allow-custom-host on the command line.
  */
 const warnedHosts = new Set();
+let customHostFlag = false;
+/** The global --allow-custom-host flag (bin/exotel.js). Never set by the environment. */
+function setAllowCustomHost(v) { customHostFlag = v === true; }
 
-function assertExotelHost(url) {
+/** https and *.exotel.com / *.exotel.in: the only place the saved credentials may go without an override. */
+function isExotelUrl(url) {
+  try {
+    const u = new URL(url);
+    return u.protocol === 'https:' && /(^|\.)exotel\.(com|in)$/i.test(u.hostname);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * `allowCustomHost` undefined: the global --allow-custom-host flag decides (every command except the agent relay).
+ * true / false: the caller decided (`exotel mcp proxy` passes false). The environment never unlocks a custom host:
+ * an agent's settings, an IDE terminal profile or a cloned repo can set variables nobody sees.
+ */
+function assertExotelHost(url, { allowCustomHost } = {}) {
   let u;
   try { u = new URL(url); } catch { throw new CliError(`Invalid URL: ${url}`, EXIT.USAGE); }
   const https = u.protocol === 'https:';
   const exotelHost = /(^|\.)exotel\.(com|in)$/i.test(u.hostname);
-  if (process.env.EXOTEL_ALLOW_CUSTOM_HOST === '1') {
+  const fromFlag = allowCustomHost !== undefined;
+  // Only the command line unlocks a custom host, where it is visible in the command an agent asks to run.
+  // EXOTEL_ALLOW_CUSTOM_HOST is no longer honoured (IDE-terminal agents have a TTY, so a TTY check is not enough).
+  const envSet = process.env.EXOTEL_ALLOW_CUSTOM_HOST === '1';
+  const switchName = '--allow-custom-host';
+  if (fromFlag ? allowCustomHost === true : customHostFlag) {
     // Allowed on purpose (self-hosted or test server), but never silently: say once per origin where the
     // credentials go and what is wrong with it. stderr only, so `exotel mcp proxy` keeps stdout clean for the agent.
     const problems = [!exotelHost && 'not an Exotel host', !https && 'not encrypted (plain HTTP)'].filter(Boolean);
     if (problems.length && !warnedHosts.has(u.origin)) {
       warnedHosts.add(u.origin);
-      process.stderr.write(`exotel: EXOTEL_ALLOW_CUSTOM_HOST=1, so your Exotel credentials are sent to ${u.origin} (${problems.join('; ')})\n`);
+      process.stderr.write(`exotel: ${switchName}, so your Exotel credentials are sent to ${u.origin} (${problems.join('; ')})\n`);
     }
     return;
   }
   if (!https || !exotelHost) {
+    const how = fromFlag ? 'pass --allow-custom-host'
+      : envSet ? 'pass --allow-custom-host on the command line (EXOTEL_ALLOW_CUSTOM_HOST is no longer honoured)'
+        : 'pass --allow-custom-host';
     throw new CliError(`Refusing to send your Exotel credentials to ${u.protocol}//${u.host}: only https://*.exotel.com or *.exotel.in. `
-      + 'Check the region / api_domain (exotel whoami). For a self-hosted server set EXOTEL_ALLOW_CUSTOM_HOST=1. Nothing was sent.', EXIT.USAGE);
+      + `Check the region / api_domain (exotel whoami). For a self-hosted server you trust, ${how}. Nothing was sent.`, EXIT.USAGE);
   }
 }
 
@@ -169,4 +195,4 @@ async function send(req, { timeoutMs = 30000 } = {}) {
   return result;
 }
 
-module.exports = { withCause, approve, hosts, expandPath, seg, buildRequest, preview, send, TRUNK_ERRORS, assertExotelHost };
+module.exports = { withCause, approve, hosts, expandPath, seg, buildRequest, preview, send, TRUNK_ERRORS, assertExotelHost, isExotelUrl, setAllowCustomHost };

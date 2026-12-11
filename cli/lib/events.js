@@ -1,42 +1,190 @@
 'use strict';
 // Real-time call events (docs.exotel.com/voice-apis/implementing-your-https-event-endpoint-for-real-time-call-events):
 // Exotel POSTs JSON to your HTTPS endpoint, waits ~1 s for any 2xx, retries up to 3 attempts on 408/429/5xx/timeouts.
-// Optional Basic Auth (configured by Exotel support). Source IPs below.
+// Basic Auth (configured by Exotel support) or a secret path token; see authFromEnv. Source IPs below.
 const http = require('http');
+const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 
 const EXOTEL_SOURCE_IPS = ['35.154.174.161', '13.233.217.51', '98.130.5.99'];
 
+/** Constant-time string comparison: both sides are hashed first, so neither the content nor the length leaks. */
+function sameSecret(a, b) {
+  const h = (x) => crypto.createHash('sha256').update(String(x), 'utf8').digest();
+  return crypto.timingSafeEqual(h(a), h(b));
+}
+
 function checkBasic(header, user, pass) {
   if (!user) return true;
   if (!header || !header.startsWith('Basic ')) return false;
-  const want = Buffer.from(`${user}:${pass}`);
-  const got = Buffer.from(Buffer.from(header.slice(6), 'base64').toString('utf8'));
-  return got.length === want.length && require('crypto').timingSafeEqual(got, want);
+  return sameSecret(Buffer.from(header.slice(6), 'base64').toString('utf8'), `${user}:${pass}`);
 }
 
-/** Local receiver: acks immediately (200), then prints/forwards the event. */
-/** Basic auth for the event receiver (EXOTEL_EVENTS_USER / EXOTEL_EVENTS_PASS); warns when it is off. */
-function authFromEnv() {
-  const basicUser = process.env.EXOTEL_EVENTS_USER;
-  const basicPass = process.env.EXOTEL_EVENTS_PASS;
-  if (!basicUser || !basicPass) {
-    require('./io').info('Note: the event receiver accepts unauthenticated POSTs. Anyone with your tunnel URL could send fake events.\n'
-      + '  Set EXOTEL_EVENTS_USER and EXOTEL_EVENTS_PASS, and ask Exotel support to send them as Basic auth on your event endpoint.');
-    return {};
+const TOKEN_RE = /^[A-Za-z0-9_-]{16,128}$/;
+const TOKEN_FILE = 'events-token';
+
+/**
+ * How the local receiver authenticates, without side effects: 'basic' (EXOTEL_EVENTS_USER + EXOTEL_EVENTS_PASS),
+ * 'none' (--no-auth) or 'token' (the default: a secret first path segment, https://<tunnel>/<token>/…).
+ */
+function authMode(flags = {}, env = process.env) {
+  const { CliError, EXIT } = require('./io');
+  const user = env.EXOTEL_EVENTS_USER;
+  const pass = env.EXOTEL_EVENTS_PASS;
+  if (Boolean(user) !== Boolean(pass)) throw new CliError('Basic auth needs both EXOTEL_EVENTS_USER and EXOTEL_EVENTS_PASS. Set both, or neither.', EXIT.USAGE);
+  if (flags['no-auth']) return 'none';
+  return user ? 'basic' : 'token';
+}
+
+/**
+ * Auth for the event receiver (`events listen`, `voice-ai … --listen`, `voice-ai inbound`). The port sits behind a
+ * public tunnel, so it is never open by default:
+ *   - EXOTEL_EVENTS_USER / EXOTEL_EVENTS_PASS: Basic auth (Exotel support sends it on your event endpoint);
+ *   - otherwise a secret path token: EXOTEL_EVENTS_TOKEN, or one generated once and kept in the config directory
+ *     (mode 0600), so the URL given to Exotel support stays valid across runs. Only requests whose path starts with
+ *     /<token> are accepted (POSTs and WebSocket upgrades alike); the prefix is removed before the upgrade reaches
+ *     the local bot. The scaffold servers' /exotel/events/<token> path is accepted too, so one attached URL works
+ *     with both;
+ *   - --no-auth: anyone who finds the tunnel URL can post fake events and open the bot's WebSocket.
+ */
+function authFromEnv(flags = {}, env = process.env) {
+  const { info } = require('./io');
+  const mode = authMode(flags, env);
+  if (mode === 'basic') return { basicUser: env.EXOTEL_EVENTS_USER, basicPass: env.EXOTEL_EVENTS_PASS };
+  if (mode === 'none') {
+    info('Warning: --no-auth: the event receiver accepts any POST and WebSocket upgrade. Anyone with your tunnel URL could send fake events or reach your bot.');
+    return { noAuth: true };
   }
-  return { basicUser, basicPass };
+  return { token: eventsToken(env) };
 }
 
-function listen({ port = 8080, host = '127.0.0.1', basicUser, basicPass, onEvent, logFile, wsProxyPort }) {
+/** EXOTEL_EVENTS_TOKEN, or the saved token (created on first use, printed once). */
+function eventsToken(env = process.env) {
+  const { CliError, EXIT, warn } = require('./io');
+  if (env.EXOTEL_EVENTS_TOKEN) {
+    if (!TOKEN_RE.test(env.EXOTEL_EVENTS_TOKEN)) throw new CliError('EXOTEL_EVENTS_TOKEN must be 16-128 characters of A-Z a-z 0-9 _ -', EXIT.USAGE);
+    return env.EXOTEL_EVENTS_TOKEN;
+  }
+  const creds = require('./credentials');
+  const file = path.join(creds.configDir(), TOKEN_FILE);
+  try {
+    const t = fs.readFileSync(file, 'utf8').trim();
+    if (TOKEN_RE.test(t)) {
+      creds.tighten(file);
+      return t;
+    }
+  } catch { /* not created yet */ }
+  const t = crypto.randomBytes(24).toString('base64url');
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  fs.writeFileSync(file, `${t}\n`, { mode: 0o600 });
+  fs.chmodSync(file, 0o600);
+  warn(`Generated a secret for the event receiver: ${t}\n  Saved in ${file} (reused on every run; delete the file to rotate it, or set EXOTEL_EVENTS_TOKEN).`);
+  return t;
+}
+
+/**
+ * Auth for a receiver that also serves the bot's WebSocket (--ws-proxy): like authFromEnv, and in Basic mode the path
+ * token too, since Exotel's StartStream cannot send Basic credentials on the stream URL.
+ */
+function authForWsProxy(flags = {}, env = process.env) {
+  const a = authFromEnv(flags, env);
+  return a.basicUser ? { ...a, token: eventsToken(env) } : a;
+}
+
+/**
+ * The bot URL for StartStream when the WebSocket goes through the receiver (--ws-proxy): it must use the --events
+ * host (else the stream would bypass the tunnel), and it carries the path token unless auth is off. Throws otherwise.
+ */
+function proxiedStreamUrl(streamUrl, eventsUrl, token) {
+  const { CliError, EXIT } = require('./io');
+  if (!sameHost(streamUrl, eventsUrl)) {
+    let host = '<events host>';
+    try { host = new URL(eventsUrl).host; } catch { /* shown as a placeholder */ }
+    throw new CliError(`--ws-proxy serves your bot's WebSocket through the --events tunnel, so --stream-url must use the same host as --events (wss://${host}/<bot path>). `
+      + 'Use that host in --stream-url, or drop --ws-proxy if your bot has its own public wss:// URL.', EXIT.USAGE);
+  }
+  return token ? withToken(streamUrl, token) : streamUrl;
+}
+
+/** https://host/events → https://host/<token>/events (the token is the first path segment). */
+function withToken(url, token) {
+  const u = new URL(url);
+  // Already carries the token (the URL as attached by support, or the scaffold's /exotel/events/<token>): leave it.
+  if (u.pathname.split('/')[1] === token || u.pathname === `/exotel/events/${token}`) return url;
+  const user = u.username ? `${u.username}${u.password ? `:${u.password}` : ''}@` : '';
+  return `${u.protocol}//${user}${u.host}/${token}${u.pathname}${u.search}${u.hash}`;
+}
+
+/** Whether two URLs reach the same public host (so the bot's WebSocket goes through the receiver's tunnel). */
+function sameHost(a, b) {
+  try {
+    return new URL(a).host.toLowerCase() === new URL(b).host.toLowerCase();
+  } catch {
+    return false;
+  }
+}
+
+/** req.url without its first path segment when that segment is the token, else null. */
+function stripToken(req, token) {
+  // The `exotel events scaffold` servers use /exotel/events/<token>: accept a URL attached for them as well.
+  const s = /^\/exotel\/events\/([^/?#]*)([?#].*)?$/s.exec(req.url || '');
+  if (s && sameSecret(s[1], token)) return `/${s[2] || ''}`;
+  const m = /^\/([^/?#]*)(.*)$/s.exec(req.url || '');
+  if (!m || !sameSecret(m[1], token)) return null;
+  return m[2].startsWith('/') ? m[2] : `/${m[2]}`;
+}
+
+/**
+ * The request URL to hand on when the request is allowed (token prefix removed), or null. With Basic auth, event
+ * POSTs need Basic; a WebSocket upgrade ({@code upgrade}) may instead carry the path token, because Exotel's
+ * StartStream connects to the bot's wss:// URL without the Basic credentials.
+ */
+function authorize(req, { basicUser, basicPass, token }, upgrade = false) {
+  if (basicUser) {
+    if (checkBasic(req.headers.authorization, basicUser, basicPass)) return req.url;
+    return upgrade && token ? stripToken(req, token) : null;
+  }
+  if (token) return stripToken(req, token);
+  return req.url;
+}
+
+/**
+ * A refused request is otherwise invisible, and Exotel does not retry a 401: say so on stderr (even with --json),
+ * at most once a minute, without the secret itself.
+ */
+const last401 = { post: 0, upgrade: 0 }; // separate limits: a POST notice must not hide a stream refusal
+function note401({ basicUser, token }, now = Date.now(), upgrade = false) {
+  const kind = upgrade ? 'upgrade' : 'post';
+  if (now - last401[kind] < 60000) return false;
+  last401[kind] = now;
+  const tokenFile = (() => { try { return path.join(require('./credentials').configDir(), TOKEN_FILE); } catch { return TOKEN_FILE; } })();
+  if (upgrade) {
+    require('./io').warn('exotel events: refused a WebSocket (stream) connection without the secret path (401; the caller hears silence). '
+      + `The stream URL must be wss://<your tunnel>/<token>/<bot path> with the token from EXOTEL_EVENTS_TOKEN or ${tokenFile}.`);
+    return true;
+  }
+  require('./io').warn(basicUser
+    ? 'exotel events: refused an event without the Basic credentials (401; Exotel does not retry it). Configure the same user/password for this event URL with Exotel.'
+    : `exotel events: refused a request without the secret path (401; Exotel does not retry it). The URL must be https://<your tunnel>/<token>/… with the token from EXOTEL_EVENTS_TOKEN or ${tokenFile}. `
+      + 'Event URLs set up with exotel-cli 0.2.0 (including inbound DIDs attached by Exotel support) need the token added: ask support to re-attach the new URL, and run with --no-auth only until then.');
+  return true;
+}
+
+/** Local receiver: acks immediately (200), then prints/forwards the event. Refuses to start with no auth unless noAuth. */
+function listen({ port = 8080, host = '127.0.0.1', basicUser, basicPass, token, noAuth, onEvent, logFile, wsProxyPort }) {
+  if (!basicUser && !token && !noAuth) {
+    throw new Error('event receiver: set Basic auth (basicUser/basicPass) or a path token, or pass noAuth: true explicitly');
+  }
+  const auth = { basicUser, basicPass, token };
   const seen = new Set(); // event_sid de-duplication; bounded below
   const server = http.createServer((req, res) => {
     if (req.method !== 'POST') {
       res.writeHead(405, { Allow: 'POST' });
       return res.end();
     }
-    if (!checkBasic(req.headers.authorization, basicUser, basicPass)) {
+    if (authorize(req, auth) === null) {
+      note401(auth);
       res.writeHead(401);
       return res.end();
     }
@@ -75,10 +223,18 @@ function listen({ port = 8080, host = '127.0.0.1', basicUser, basicPass, onEvent
     });
   });
   if (wsProxyPort) {
-    // One public URL for both: WebSocket upgrades (Exotel's stream) are piped to the local bot on wsProxyPort.
+    // One public URL for both: WebSocket upgrades (Exotel's stream) are piped to the local bot on wsProxyPort,
+    // after the same auth check as the event POSTs.
     server.on('upgrade', (req, sock, head) => {
+      const target = authorize(req, auth, true);
+      if (target === null) {
+        note401(auth, Date.now(), true);
+        sock.on('error', () => {});
+        sock.end('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
+        return;
+      }
       const up = require('net').connect(wsProxyPort, '127.0.0.1', () => {
-        up.write(`${req.method} ${req.url} HTTP/1.1\r\n${Object.entries(req.headers).map(([k, v]) => `${k}: ${v}`).join('\r\n')}\r\n\r\n`);
+        up.write(`${req.method} ${target} HTTP/1.1\r\n${Object.entries(req.headers).map(([k, v]) => `${k}: ${v}`).join('\r\n')}\r\n\r\n`);
         if (head && head.length) up.write(head);
         sock.pipe(up).pipe(sock);
       });
@@ -87,6 +243,19 @@ function listen({ port = 8080, host = '127.0.0.1', basicUser, basicPass, onEvent
     });
   }
   return new Promise((resolve) => server.listen(port, host, () => resolve(server)));
+}
+
+/** Where to point Exotel at this receiver, for the startup message. */
+function authHint(auth, wsProxyPort) {
+  if (auth.basicUser) {
+    return 'Basic auth is on (EXOTEL_EVENTS_USER / EXOTEL_EVENTS_PASS): Exotel support must send it on your event endpoint.'
+      + (wsProxyPort && auth.token ? `\nBot WebSocket through this port: wss://<your tunnel>/${auth.token}/<bot path> (StartStream sends no Basic auth, so the stream uses the path token; the prefix is removed before your bot sees it).` : '');
+  }
+  if (auth.token) {
+    return `Requests must use the secret path: https://<your tunnel>/${auth.token}/… (anything else gets 401).`
+      + (wsProxyPort ? `\nBot WebSocket through this port: wss://<your tunnel>/${auth.token}/<bot path> (the prefix is removed before your bot sees it).` : '');
+  }
+  return 'No auth (--no-auth).';
 }
 
 function summarize(record) {
@@ -371,4 +540,4 @@ function scaffold(lang, dir, { force = false } = {}) {
   return { file, status: 'created' };
 }
 
-module.exports = { authFromEnv, listen, summarize, scaffold, TEMPLATES, EXOTEL_SOURCE_IPS, checkBasic };
+module.exports = { note401, authFromEnv, authForWsProxy, proxiedStreamUrl, authMode, authHint, eventsToken, withToken, sameHost, authorize, listen, summarize, scaffold, TEMPLATES, EXOTEL_SOURCE_IPS, checkBasic };

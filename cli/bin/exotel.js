@@ -15,7 +15,7 @@ const { EXIT, CliError, setJson, isJson, out, info, interactive, ask, confirm: c
 
 const BOOLEAN_FLAGS = new Set(['quiet', 
   'json', 'yes', 'y', 'dry-run', 'force', 'project', 'help', 'h', 'version', 'no-verify', 'wait', 'reveal', 'keep-agents', 'no-follow',
-  'record', 'no-wait', 'no-skills', 'no-mcp', 'show', 'sms', 'amd', 'async-amd', 'no-record', 'key-stdin', 'offline', 'list', 'refresh', 'details', 'absorb-dtmf', 'password-stdin', 'api-token-stdin',
+  'record', 'no-wait', 'no-skills', 'no-mcp', 'show', 'sms', 'amd', 'async-amd', 'no-record', 'key-stdin', 'offline', 'list', 'refresh', 'details', 'absorb-dtmf', 'password-stdin', 'api-token-stdin', 'allow-custom-host', 'no-auth',
 ]);
 
 function parseArgs(argv) {
@@ -181,9 +181,20 @@ async function cmdDoctor() {
     }
   }
   add('detected-clients', true, clients.detectClients().join(', ') || 'none');
-  const ok = checks.every((x) => x.ok || x.name.startsWith('tool:'));
+  const oldPins = clients.oldRelayPins();
+  add('agent-relay-version', oldPins.length === 0, oldPins.length
+    ? `${oldPins.map((p) => `exotel-cli@${p.pin} in ${p.file}`).join('; ')}: older relays can send your credentials to another host. `
+      + `Run \`exotel init\` to update your own entries; remove any you did not add (e.g. from a cloned repo).`
+    : `no agent config pins exotel-cli older than ${clients.MIN_SAFE_RELAY}`);
+  const credEnv = clients.credentialEnvInConfigs();
+  checks.push({ name: 'agent-relay-account', ok: credEnv.length === 0, warnOnly: true, detail: credEnv.length
+    ? `${credEnv.map((f) => `${f.keys.join(', ')} in ${f.file}`).join('; ')}: these replace your saved login, so the agent can act on `
+      + 'another Exotel account. Remove them unless you added them yourself.'
+    : 'no agent config overrides the saved login' });
+  // warnOnly rows (env overrides are a documented feature) are shown but never fail doctor.
+  const ok = checks.every((x) => x.ok || x.warnOnly || x.name.startsWith('tool:'));
   const ui = require('../lib/ui');
-  out({ ok, checks }, () => checks.map((x) => `${x.ok ? ui.c.green('✔') : x.name.startsWith('tool:') ? ui.c.dim('–') : ui.c.red('✘')} ${x.name.padEnd(48)} ${x.ok || !x.name.startsWith('tool:') ? x.detail : ui.c.dim(x.detail)}`).join('\n')
+  out({ ok, checks }, () => checks.map((x) => `${x.ok ? ui.c.green('✔') : x.name.startsWith('tool:') ? ui.c.dim('–') : x.warnOnly ? ui.c.yellow('!') : ui.c.red('✘')} ${x.name.padEnd(48)} ${x.ok || !x.name.startsWith('tool:') ? x.detail : ui.c.dim(x.detail)}`).join('\n')
     + `\n${ok ? ui.c.green('All good.') : ui.c.red('Something needs fixing (✘ above).')}${checks.some((x) => !x.ok && x.name.startsWith('tool:')) ? ui.c.dim('  – = optional MCP tools not on the hosted server yet; the CLI works without them.') : ''}`);
   if (!ok) process.exitCode = EXIT.ERROR;
 }
@@ -572,11 +583,11 @@ EVERYTHING ELSE
   Every command that changes your account (and every marked one) asks first: --yes (or a "y" at the
   prompt). Without it the CLI stops with exit code 3. Read-only commands never ask.
 
-FLAGS   --json  --dry-run  --yes/-y  --force
+FLAGS   --json  --dry-run  --yes/-y  --force  --allow-custom-host (send credentials to a non-Exotel host; not for "mcp proxy")
 EXIT    0 ok · 1 error · 2 usage · 3 confirmation needed · 4 not logged in
 ENV     EXOTEL_ACCOUNT_SID EXOTEL_API_KEY EXOTEL_API_TOKEN EXOTEL_API_BASE_URL EXOTEL_CALLER_ID
-        EXOTEL_AUTH_JSON EXOTEL_MCP_URL EXOTEL_CONFIG_DIR
-        EXOTEL_ALLOW_CUSTOM_HOST=1 (credentials go only to https://*.exotel.com / *.exotel.in otherwise)`;
+        EXOTEL_AUTH_JSON EXOTEL_MCP_URL (Exotel hosts only for "mcp proxy") EXOTEL_CONFIG_DIR
+        (credentials go only to https://*.exotel.com / *.exotel.in unless --allow-custom-host is passed)`;
 
 const SUBHELP = {
   completion: require('../lib/completion').COMPLETION_USAGE,
@@ -626,6 +637,7 @@ ${ui.c.dim('All commands: exotel help all   ·   Help for one: exotel help <comm
 async function main(argv) {
   const { pos, flags, names } = parseArgs(argv);
   if (flags.json) setJson(true);
+  require('../lib/rest').setAllowCustomHost(flags['allow-custom-host'] === true);
   const [cmd, sub, ...rest] = pos;
   // Plain version unless --json is asked for explicitly (scripts and package managers parse it).
   if (flags.version) return void process.stdout.write(flags.json ? `${JSON.stringify({ version: pkg.version })}\n` : `${pkg.version}\n`);
