@@ -513,8 +513,8 @@ test('init: refreshing an entry that pointed at a self-hosted server says so', (
 
 test('doctor: relay dist-tags and ranges that can resolve below 0.3.0 are flagged', () => {
   const { relaySpecUnsafe } = require('../lib/clients');
-  for (const spec of ['beta', '0.2', '^0.2.0', '~0.2.0', '0.2.0', 'next', '0.x']) assert.ok(relaySpecUnsafe(spec), spec);
-  for (const spec of ['latest', '0.3.0', '^0.3.0', '>=0.3.1', '1.0.0']) assert.ok(!relaySpecUnsafe(spec), spec);
+  for (const spec of ['beta', '0.2', '0', '0.2.x', '^0.2.0', '~0.2.0', '0.2.0', 'next', '0.x', '*']) assert.ok(relaySpecUnsafe(spec), spec);
+  for (const spec of ['latest', '0.3.0', '^0.3.0', '>=0.3.1', '1.0.0', '0.3', '0.3.x', '1']) assert.ok(!relaySpecUnsafe(spec), spec);
 });
 
 test('doctor: an account override is flagged on a relay pinned to a dist-tag too', () => {

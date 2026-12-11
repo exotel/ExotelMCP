@@ -462,7 +462,7 @@ function configFiles() {
 const MIN_SAFE_RELAY = '0.3.0';
 
 /**
- * Agent configs that pin exotel-cli older than MIN_SAFE_RELAY (VO-6436 review I2): such an entry, e.g. from a
+ * Agent configs that pin exotel-cli older than MIN_SAFE_RELAY: such an entry, e.g. from a
  * cloned repo's .mcp.json, runs an old relay that reads the same credentials file without the host lock.
  */
 /**
@@ -474,7 +474,10 @@ function relaySpecUnsafe(spec) {
   if (/^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/.test(spec)) return cmpVersion(spec, MIN_SAFE_RELAY) < 0;
   const m = /^(\^|~|>=)\s*(\d+\.\d+\.\d+)$/.exec(spec);
   if (m) return cmpVersion(m[2], MIN_SAFE_RELAY) < 0;
-  return true; // other tags, partial versions (0.2), x-ranges: cannot be proven safe
+  // Partial version or x-range (0.3, 0.3.x, 1): its lowest match is major.minor.0.
+  const p = /^(\d+)(?:\.(\d+))?(?:\.[xX*])?$/.exec(spec);
+  if (p) return cmpVersion(`${p[1]}.${p[2] || 0}.0`, MIN_SAFE_RELAY) < 0;
+  return true; // other tags and ranges: cannot be proven safe
 }
 
 function oldRelayPins(files = configFiles()) {
