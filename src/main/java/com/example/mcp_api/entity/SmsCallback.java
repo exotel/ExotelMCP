@@ -34,7 +34,7 @@ public class SmsCallback {
     @Column(name = "date_sent")
     private String dateSent;
 
-    // VO-6436: when the row was written; SmsCallbackRetention deletes rows past the retention period
+    // When the row was written; SmsCallbackRetention deletes rows past the retention period
     @Column(name = "created_at")
     private java.time.Instant createdAt;
 

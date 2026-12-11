@@ -41,7 +41,7 @@ import java.util.regex.Pattern;
  * Credentials fall back in order:
  *   1. tools_server_* fields in the Authorization header (if provided)
  *   2. voicebot_* fields in the Authorization header (same key/token/account)
- * There are no server-default credentials: every call uses only the caller's own (VO-6436 B1).
+ * There are no server-default credentials: every call uses only the caller's own.
  */
 @Service
 public class VoiceBotToolsService {
@@ -132,7 +132,7 @@ public class VoiceBotToolsService {
     }
 
     /**
-     * Code tools (type python) run in-process on the Tools Server (Wiz, VO-6436 App. F). This server never creates,
+     * Code tools (type python) run in-process on the Tools Server. This server never creates,
      * changes, tests or switches on one; they can still be read, listed and switched off.
      */
     static String existingToolTypeProblem(String type) {
@@ -161,7 +161,7 @@ public class VoiceBotToolsService {
         return problem;
     }
 
-    /** Tool types this server creates. python runs code in-process (Wiz, VO-6436 App. F), so it is never offered. */
+    /** Tool types this server creates. python runs code in-process, so it is never offered. */
     static final java.util.Set<String> CREATABLE_TYPES = java.util.Set.of("openapi", "knowledge_base", "tabular_data");
 
     static String toolTypeProblem(String type) {

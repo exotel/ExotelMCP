@@ -11,7 +11,7 @@ import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-/** VO-6436: sms_callbacks rows (destination numbers) are deleted after the retention period. */
+/** Sms_callbacks rows (destination numbers) are deleted after the retention period. */
 class SmsCallbackRetentionTest {
 
     private static JdbcTemplate db(String name) {

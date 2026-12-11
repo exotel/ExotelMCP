@@ -12,7 +12,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
-/** VO-6436: /healthz is the one unauthenticated path (for the container HEALTHCHECK); everything else still needs auth. */
+/** /healthz is the one unauthenticated path (for the container HEALTHCHECK); everything else still needs auth. */
 @SpringBootTest
 @AutoConfigureMockMvc
 class HealthEndpointTest {

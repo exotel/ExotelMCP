@@ -6,7 +6,7 @@ import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-/** VO-6436: log redaction helpers. */
+/** Log redaction helpers. */
 class LogRedactTest {
 
     @Test

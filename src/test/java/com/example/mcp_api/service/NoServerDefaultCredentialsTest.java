@@ -28,7 +28,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.*;
 
 /**
- * VO-6436 B1: even with every former server-default credential property set, a caller is served only with its own
+ * Even with every former server-default credential property set, a caller is served only with its own
  * credentials. voicebot_account_id alone (next to valid core credentials) is refused and the server key, token,
  * account or session cookie never reach an upstream request.
  */

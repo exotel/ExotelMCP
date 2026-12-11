@@ -97,7 +97,7 @@ class SmsToolsTest {
         return HexFormat.of().formatHex(MessageDigest.getInstance("MD5").digest(s.getBytes(StandardCharsets.UTF_8)));
     }
 
-    /** VO-6436: the stored owner id is the keyed HMAC of the token, not the old unsalted MD5. */
+    /** The stored owner id is the keyed HMAC of the token, not the old unsalted MD5. */
     private static String owner(String token) throws Exception {
         String id = OWNER_HASH.hash(token);
         assertNotEquals(md5(token), id);
@@ -214,7 +214,7 @@ class SmsToolsTest {
         }
     }
 
-    // VO-6436: send logs carry the Sid and status, not the destination number or the message text
+    // Send logs carry the Sid and status, not the destination number or the message text
     @Test
     void sendLogsNeitherTheNumberNorTheMessage() {
         ch.qos.logback.classic.Logger log = (ch.qos.logback.classic.Logger) org.slf4j.LoggerFactory.getLogger(ExotelService.class);

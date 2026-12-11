@@ -93,7 +93,7 @@ public class VoiceBotService {
     private String defaultCallerId;
 
     // ======================== CREDENTIAL RESOLUTION ========================
-    // Only the caller's own Authorization envelope: no server-default key, token, account or session cookie (VO-6436 B1).
+    // Only the caller's own Authorization envelope: no server-default key, token, account or session cookie.
 
     private String getApiKey() {
         AuthCredentials creds = AuthContext.current();

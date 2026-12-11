@@ -17,7 +17,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
-/** VO-6436: with the player switched on, /audio/player?url= only takes https URLs and never reflects markup. */
+/** With the player switched on, /audio/player?url= only takes https URLs and never reflects markup. */
 @SpringBootTest(properties = "exotel.audio.player.enabled=true")
 class AudioPlayerEnabledTest {
 

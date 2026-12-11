@@ -8,7 +8,7 @@ import org.springframework.web.context.request.ServletRequestAttributes;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-/** VO-6436: player state is keyed by caller, so one tenant cannot see or change another's playback. */
+/** Player state is keyed by caller, so one tenant cannot see or change another's playback. */
 class AudioPlayerStatePerCallerTest {
 
     private final AudioPlayerService service = new AudioPlayerService();

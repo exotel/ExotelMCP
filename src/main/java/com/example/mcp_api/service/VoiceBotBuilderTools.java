@@ -1878,7 +1878,7 @@ public class VoiceBotBuilderTools {
         return y;
     }
 
-    /** VO-6436 C1: an UNSAFE_URL error listing every rejected URL, or null when there is none. */
+    /** An UNSAFE_URL error listing every rejected URL, or null when there is none. */
     static Map<String, Object> unsafeUrlProblem(List<String> problems) {
         if (problems.isEmpty()) return null;
         Map<String, Object> e = error("UNSAFE_URL", "These URLs are not accepted: " + problems + ".",

@@ -14,7 +14,7 @@ import java.security.SecureRandom;
 import java.util.HexFormat;
 
 /**
- * VO-6436: the owner id stored in sms_callbacks.user_id: HMAC-SHA256 of the caller's API token, keyed by a server
+ * The owner id stored in sms_callbacks.user_id: HMAC-SHA256 of the caller's API token, keyed by a server
  * secret (exotel.callbacks.hash-key / CALLBACK_HASH_KEY). It replaces an unsalted MD5 of the token, which anyone
  * with the table could test guesses against. The send path (write) and exotel_sms_get_delivery_status (lookup)
  * both use {@link #hash}. Rows written with the old MD5 no longer match and age out via {@code SmsCallbackRetention}.

@@ -17,7 +17,7 @@ import java.util.Set;
 import java.util.regex.Pattern;
 
 /**
- * VO-6436 C1: checks a URL that a caller hands this server and that an Exotel backend will later fetch or call
+ * Checks a URL that a caller hands this server and that an Exotel backend will later fetch or call
  * (tools-server OpenAPI servers, Tools Extension Camel endpoints, CQA audio/transcript/file URLs, assistant
  * mcp_servers, bot webhooks). Several of those backends return the fetched body to the caller, so an internal
  * address here is a read-back SSRF.

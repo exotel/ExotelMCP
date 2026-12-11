@@ -7,7 +7,7 @@ import java.util.Map;
 import java.util.function.LongSupplier;
 
 /**
- * VO-6436 C2: a sliding-window limit on failed login attempts per caller, in memory.
+ * A sliding-window limit on failed login attempts per caller, in memory.
  *
  * <p>{@link #tryAcquire} charges an attempt before it is made, so concurrent attempts cannot overshoot the limit;
  * {@link #refund} takes the charge back when the attempt did not count as a failure (it succeeded, or never reached

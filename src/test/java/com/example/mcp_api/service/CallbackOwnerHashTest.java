@@ -10,7 +10,7 @@ import java.util.HexFormat;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-/** VO-6436: sms_callbacks owner id is a keyed HMAC-SHA256 of the token, not an unsalted MD5. */
+/** Sms_callbacks owner id is a keyed HMAC-SHA256 of the token, not an unsalted MD5. */
 class CallbackOwnerHashTest {
 
     private static final String KEY = "callback-hash-test-key-0123456789abcdef";

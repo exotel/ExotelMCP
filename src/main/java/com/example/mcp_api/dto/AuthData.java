@@ -2,7 +2,7 @@ package com.example.mcp_api.dto;
 
 public record AuthData(
     String token,
-    String tokenHash,  // owner id for sms_callbacks: HMAC-SHA256 of the token (CallbackOwnerHash), VO-6436
+    String tokenHash,  // owner id for sms_callbacks: HMAC-SHA256 of the token (CallbackOwnerHash)
     String fromNumber,
     String callerId,
     String apiDomain,

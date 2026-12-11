@@ -274,7 +274,7 @@ class ExotelCredentialVerifierTest {
 
     @Test
     void toolsServerAloneCannotLogIn() {
-        // The Tools Server takes any tenant with any valid key (Wiz, VO-6436 Appendix F), so it vouches for nobody.
+        // The Tools Server takes any tenant with any valid key, so it vouches for nobody.
         ExotelCredentialVerifier v = verifierReturning(200);
         ExotelCredentialVerifier.Result r = v.verify(AuthCredentials.parse(
                 "{\"tools_server_api_key\":\"tk\",\"tools_server_tenant_id\":\"ten1\"}"));

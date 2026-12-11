@@ -14,7 +14,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
-/** VO-6436: the demo audio player is off by default — no beans, and /audio/* is a 404 even past the auth filter. */
+/** The demo audio player is off by default — no beans, and /audio/* is a 404 even past the auth filter. */
 @SpringBootTest
 @AutoConfigureMockMvc(addFilters = false)
 class AudioPlayerDisabledTest {

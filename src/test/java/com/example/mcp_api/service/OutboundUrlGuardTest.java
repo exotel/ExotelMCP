@@ -18,7 +18,7 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verifyNoInteractions;
 
-/** VO-6436 C1: URLs a backend will fetch must be public https URLs; checked without DNS. */
+/** URLs a backend will fetch must be public https URLs; checked without DNS. */
 class OutboundUrlGuardTest {
 
     private static final ObjectMapper M = new ObjectMapper();

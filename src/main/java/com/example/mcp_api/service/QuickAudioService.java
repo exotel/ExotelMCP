@@ -9,7 +9,7 @@ import org.slf4j.LoggerFactory;
 
 import java.util.*;
 
-/** Demo audio player: a bean only when exotel.audio.player.enabled=true (default off, VO-6436). */
+/** Demo audio player: a bean only when exotel.audio.player.enabled=true (default off). */
 @ConditionalOnProperty(name = "exotel.audio.player.enabled", havingValue = "true")
 @Service
 public class QuickAudioService {

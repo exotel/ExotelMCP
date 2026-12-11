@@ -11,7 +11,7 @@ import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-/** VO-6436: exotel_audio_* tools and the open_audio_player prompt exist only when exotel.audio.player.enabled=true. */
+/** Exotel_audio_* tools and the open_audio_player prompt exist only when exotel.audio.player.enabled=true. */
 class AudioPlayerSwitchOffTest {
 
     @Test

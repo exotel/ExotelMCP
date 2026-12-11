@@ -19,7 +19,7 @@ import java.util.concurrent.atomic.AtomicLong;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-/** VO-6436 C2: exotel_cqa_login is limited to 5 failed attempts per caller account in 15 minutes. */
+/** Exotel_cqa_login is limited to 5 failed attempts per caller account in 15 minutes. */
 class CqaLoginRateLimitTest {
 
     private static final long WINDOW = 15 * 60_000L;

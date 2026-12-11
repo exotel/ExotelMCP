@@ -17,7 +17,7 @@ import java.util.*;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Collectors;
 
-/** Demo audio player: a bean only when exotel.audio.player.enabled=true (default off, VO-6436). */
+/** Demo audio player: a bean only when exotel.audio.player.enabled=true (default off). */
 @ConditionalOnProperty(name = "exotel.audio.player.enabled", havingValue = "true")
 @Service
 public class AudioPlayerService {
@@ -27,7 +27,7 @@ public class AudioPlayerService {
     @Value("${audio.player.directory:${java.io.tmpdir}/exotel-mcp-audio}")
     private String audioDirectoryPath;
     
-    /** Playback state of one caller; callers never see or control each other's playback (VO-6436). */
+    /** Playback state of one caller; callers never see or control each other's playback. */
     static final class PlayerState {
         final AtomicBoolean isPlaying = new AtomicBoolean(false);
         final AtomicBoolean isPaused = new AtomicBoolean(false);

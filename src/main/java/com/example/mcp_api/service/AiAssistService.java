@@ -1937,7 +1937,7 @@ public class AiAssistService {
                             effectiveAccountSid(creds));
                     headers.set(HttpHeaders.AUTHORIZATION, "Bearer " + bearer);
                 } catch (Exception e) {
-                    // VO-6436: the message can quote the auth server's body (tokens); log the status or type only
+                    // The message can quote the auth server's body (tokens); log the status or type only
                     logger.warn("AI Assist token exchange failed: {}", e instanceof org.springframework.web.client.HttpStatusCodeException h
                             ? "HTTP " + h.getStatusCode().value() : e.getClass().getSimpleName());
                     return AiAssistJson.errorJson("token_exchange_error", e.getMessage());

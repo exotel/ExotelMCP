@@ -401,7 +401,7 @@ public class ExotelCredentialVerifier {
                                     set.describe() + " could not be verified", 0);
                         }
                     }
-                    // The Tools Server cannot vouch for a caller: it does not tie keys to tenants (Wiz, VO-6436 App. F).
+                    // The Tools Server cannot vouch for a caller: it does not tie keys to tenants.
                     case VALID -> {
                         anyVerified |= set != CredentialSet.TOOLS_SERVER;
                         String id = provenAccountId(set, creds);

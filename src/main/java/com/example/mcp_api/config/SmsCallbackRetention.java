@@ -13,7 +13,7 @@ import java.time.Duration;
 import java.time.Instant;
 
 /**
- * VO-6436: sms_callbacks holds destination numbers (exotel_sms_get_delivery_status looks messages up by number), so
+ * sms_callbacks holds destination numbers (exotel_sms_get_delivery_status looks messages up by number), so
  * rows are kept only for exotel.callbacks.retention-days (default 7). Rows without created_at were written before
  * this column existed (with the old MD5 owner id, which no longer matches) and are removed on the first run.
  */

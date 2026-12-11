@@ -5,7 +5,7 @@ import java.util.List;
 import java.util.regex.Pattern;
 
 /**
- * VO-6436: helpers that keep personal data and secrets out of log lines. Phone numbers keep only their last
+ * Helpers that keep personal data and secrets out of log lines. Phone numbers keep only their last
  * 4 digits, URLs lose their query string and fragment (presigned signatures, searched numbers), and upstream
  * bodies are logged as a size or as a short, digit-masked snippet at DEBUG at most.
  */

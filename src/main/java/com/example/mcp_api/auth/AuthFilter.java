@@ -180,7 +180,7 @@ public class AuthFilter implements Filter {
         return (servletPath + pathInfo).startsWith("/.well-known/");
     }
 
-    /** GET/HEAD of exactly /healthz (the container health check, VO-6436) needs no credentials. */
+    /** GET/HEAD of exactly /healthz (the container health check) needs no credentials. */
     private static boolean isHealthCheck(HttpServletRequest request) {
         String method = request.getMethod();
         if (!"GET".equalsIgnoreCase(method) && !"HEAD".equalsIgnoreCase(method)) return false;

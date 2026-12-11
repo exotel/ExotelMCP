@@ -94,7 +94,7 @@ public class EngageService {
 
     private String getAccountSid() {
         AuthCredentials creds = AuthContext.current();
-        // Prefer CPaaS account_sid for Engage (messaging account); then calls_*. Never a server default (VO-6436 B1).
+        // Prefer CPaaS account_sid for Engage (messaging account); then calls_*. Never a server default.
         String cpaasSid = creds.getAccountSid();
         if (cpaasSid != null && !cpaasSid.isBlank()) return cpaasSid;
         String callsAccount = creds.getCallsAccountId();

@@ -39,7 +39,7 @@ public class ExotelService {
     @Autowired
     private SmsCallbackRepository smsCallbackRepository;
 
-    // VO-6436: keyed owner id for sms_callbacks; replaced by the Spring bean, the default only serves objects built with new
+    // Keyed owner id for sms_callbacks; replaced by the Spring bean, the default only serves objects built with new
     @Autowired
     private CallbackOwnerHash callbackOwnerHash = CallbackOwnerHash.withRandomKey();
     
@@ -728,7 +728,7 @@ public class ExotelService {
                 + (lastException == null ? "unknown error" : LogRedact.digits(String.valueOf(lastException.getMessage()))), lastException);
     }
     
-    /** {"message": text} built by Jackson: an exception text holding quotes must still be valid JSON (VO-6436 review). */
+    /** {"message": text} built by Jackson: an exception text holding quotes must still be valid JSON. */
     static String messageJson(String text) {
         return com.fasterxml.jackson.databind.node.JsonNodeFactory.instance.objectNode()
                 .put("message", String.valueOf(text)).toString();
@@ -758,7 +758,7 @@ public class ExotelService {
     private static final ObjectMapper LOG_JSON = new ObjectMapper();
 
     /**
-     * VO-6436: an Exotel send/call response for an INFO line: each message or call's Sid and Status and the body
+     * An Exotel send/call response for an INFO line: each message or call's Sid and Status and the body
      * size, never the numbers or the message Body. Not JSON (or no Sid): the size only.
      */
     static String responseSummary(String body) {
@@ -855,7 +855,7 @@ public class ExotelService {
             // Check for HTTP errors
             if (statusCode >= 400) {
                 // The query string can carry a searched phone number; keep it out of errors and logs (VO-6235)
-                // The path can carry one too (Numbers/{number}): mask digit runs (VO-6436 review).
+                // The path can carry one too (Numbers/{number}): mask digit runs.
                 String errorMessage = String.format("HTTP %d %s for %s %s",
                                                    statusCode, reasonPhrase, method, LogRedact.digits(url.split("\\?", 2)[0]));
                 if (statusCode >= 500) {
@@ -1148,7 +1148,7 @@ public class ExotelService {
     }
     
     // Helper method to mask auth header for logging
-    // VO-6436: the scheme word and the length only; no characters of the credential itself.
+    // The scheme word and the length only; no characters of the credential itself.
     private String maskAuthHeader(String authHeader) {
         if (authHeader == null) {
             return "[NULL]";
@@ -1166,7 +1166,7 @@ public class ExotelService {
         if (token.trim().isEmpty()) {
             return "[EMPTY]";
         }
-        return "[" + token.length() + " chars]"; // VO-6436: no characters of the token itself
+        return "[" + token.length() + " chars]"; // No characters of the token itself
     }
     
     // Method to save initial SMS callback from SMS response

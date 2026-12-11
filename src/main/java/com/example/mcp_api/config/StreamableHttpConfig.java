@@ -35,7 +35,7 @@ public class StreamableHttpConfig {
     @Autowired
     private com.example.mcp_api.service.ExotelService exotelService;
 
-    /** Only a bean when exotel.audio.player.enabled=true (VO-6436); absent otherwise. */
+    /** Only a bean when exotel.audio.player.enabled=true; absent otherwise. */
     @Autowired(required = false)
     private com.example.mcp_api.service.QuickAudioService quickAudioService;
 

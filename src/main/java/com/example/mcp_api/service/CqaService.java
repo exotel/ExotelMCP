@@ -45,7 +45,7 @@ public class CqaService {
         "cqa.exotel.com"
     );
 
-    /** VO-6436 C2: exotel_cqa_login allows this many failed logins per caller account in the window below. */
+    /** exotel_cqa_login allows this many failed logins per caller account in the window below. */
     static final int CQA_LOGIN_MAX_FAILURES = 5;
     static final long CQA_LOGIN_WINDOW_MS = 15 * 60_000L;
     /** And at most this many failed logins per target (tenant + username) from all callers together. */
@@ -1272,7 +1272,7 @@ public class CqaService {
     }
 
     /**
-     * VO-6436 C2: the caller identity exotel_cqa_login attempts are counted against: the first account of a set
+     * The caller identity exotel_cqa_login attempts are counted against: the first account of a set
      * ExotelCredentialVerifier actually verifies, core account_sid first. cqa_account_id is never used (CQA
      * credentials cannot be verified, so a caller could rotate it for a fresh window); voicebot_account_id counts
      * only with its key and token, AI Assist only with Basic or bearer auth (client credentials are not verified).
@@ -1317,7 +1317,7 @@ public class CqaService {
     }
 
     /**
-     * VO-6436 C1: every string under a key ending in "url" (any case), at any depth of every batch interaction
+     * Every string under a key ending in "url" (any case), at any depth of every batch interaction
      * (nested objects and arrays included), must be a public https URL.
      */
     static void requirePublicInteractionUrls(List<?> interactions) {
