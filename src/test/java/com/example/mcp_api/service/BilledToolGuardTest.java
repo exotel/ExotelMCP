@@ -143,7 +143,7 @@ class BilledToolGuardTest {
         for (String result : new String[] {"{\"message\":\"Server error: HTTP 502 Bad Gateway for POST x\"}",
                 "Error: Read timed out", "Error 503: exotel_voicebot_place_call — upstream service unavailable",
                 "Error: Dial failed (HTTP 504).",
-                // Unknown failures may come after the request was written (VO-6436 review).
+                // Unknown failures may come after the request was written.
                 "{\"message\":\"Request failed after 3 attempts: Read timed out\"}",
                 "{\"message\":\"Request failed after 3 attempts\"}",
                 "{\"message\":\"The target server failed to respond\"}", "{\"message\":\"Connection closed by peer\"}",
@@ -185,6 +185,56 @@ class BilledToolGuardTest {
             guard.begin("acct:A", "exotel_sms_send_single", sms("+91" + (9_000_000_000L + i), "k" + i)).complete("r" + i);
         }
         assertTrue(guard.size() <= 200, "at most maxEntries per table, got " + guard.size());
+    }
+
+    /** one account must not fill a shared table and block or unprotect the others. */
+    @Test
+    void oneAccountAtItsKeyLimitDoesNotBlockAnother() {
+        BilledToolGuard capped = new BilledToolGuard(Duration.ofMinutes(10), Duration.ofSeconds(30), 100, 10, 1024, now::get);
+        for (int i = 0; i < 10; i++) {
+            assertTrue(capped.begin("acct:A", "exotel_sms_send_single", sms("+91" + (9_000_000_000L + i), "k" + i)).proceed());
+        }
+        BilledToolGuard.Decision overA = capped.begin("acct:A", "exotel_sms_send_single", sms("+919100000000", "k-over"));
+        assertFalse(overA.proceed(), "A is at its limit");
+        assertTrue(overA.response().contains("from this account") && overA.response().contains("Nothing was sent"), overA.response());
+        assertEquals("account_limit", BilledToolGuard.refusalReason(overA));
+        assertTrue(capped.begin("acct:B", "exotel_sms_send_single", sms("+919100000000", "k-b")).proceed(), "B is unaffected");
+        // A's slots come back once its keys leave the window.
+        now.addAndGet(Duration.ofMinutes(10).toMillis());
+        assertTrue(capped.begin("acct:A", "exotel_sms_send_single", sms("+919100000000", "k-over")).proceed());
+    }
+
+    @Test
+    void aKeyThatSentNothingFreesItsSlot() {
+        BilledToolGuard capped = new BilledToolGuard(Duration.ofMinutes(10), Duration.ofSeconds(30), 100, 2, 1024, now::get);
+        capped.begin("acct:A", "exotel_sms_send_single", sms("+919000000001", "k1")).complete("r1");
+        capped.begin("acct:A", "exotel_sms_send_single", sms("+919000000002", "k2"))
+                .complete("Error: toNumber is required. Nothing was sent.");
+        assertTrue(capped.begin("acct:A", "exotel_sms_send_single", sms("+919000000003", "k3")).proceed(),
+                "a NOT_SENT key is forgotten and does not count");
+    }
+
+    @Test
+    void oneAccountFloodingUnkeyedSendsCannotEvictAnotherAccountsDuplicateProtection() {
+        BilledToolGuard capped = new BilledToolGuard(Duration.ofMinutes(10), Duration.ofSeconds(30), 20, 10, 1024, now::get);
+        capped.begin("acct:B", "exotel_sms_send_single", sms("+918000000000", null)).complete("{\"SMSMessage\":{}}");
+        int sentByA = 0;
+        for (int i = 0; i < 100; i++) {
+            BilledToolGuard.Decision d = capped.begin("acct:A", "exotel_sms_send_single", sms("+91" + (9_000_000_000L + i), null));
+            if (d.proceed()) { sentByA++; d.complete("{\"SMSMessage\":{}}"); }
+        }
+        assertEquals(10, sentByA, "A is held to its own limit within the window");
+        BilledToolGuard.Decision retryB = capped.begin("acct:B", "exotel_sms_send_single", sms("+918000000000", null));
+        assertFalse(retryB.proceed(), "B's duplicate protection survived A's flood");
+        assertEquals("duplicate_window", BilledToolGuard.refusalReason(retryB));
+        now.addAndGet(Duration.ofSeconds(30).toMillis());
+        assertTrue(capped.begin("acct:A", "exotel_sms_send_single", sms("+919999999998", null)).proceed(), "A recovers after the window");
+    }
+
+    @Test
+    void aFullTableIsLoggedAsTableFullNotAsABadKey() {
+        assertEquals("table_full", BilledToolGuard.refusalReason(BilledToolGuard.Decision.refuse(
+                "Error: the server is handling too many billed requests right now. Nothing was sent.")));
     }
 
     @Test

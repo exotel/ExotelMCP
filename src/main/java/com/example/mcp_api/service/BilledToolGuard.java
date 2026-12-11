@@ -37,8 +37,11 @@ import java.util.function.LongSupplier;
  * (a timeout, a 5xx, an I/O error) keeps its fingerprint, and a repeat of its key is refused rather than replayed.
  *
  * A caller is the account (account SID, else the calls / voicebot account id, else a hash of the credentials).
- * State is in memory on this instance, bounded by {@link #maxEntries} per table (oldest evicted first) and
- * {@link #maxStoredResultChars} per stored result; all access is synchronized.
+ * State is in memory on this instance; all access is synchronized. Bounds: {@link #maxPerCaller} live entries per
+ * caller in each table, so one account cannot fill a table and block or unprotect the others;
+ * {@link #maxEntries} per table overall; {@link #maxStoredResultChars} per stored result. A live idempotency key is
+ * never evicted (a full table refuses new keyed requests); the 30 s fingerprint table drops its oldest entries only when
+ * the overall bound is hit.
  */
 @Component
 public class BilledToolGuard {
@@ -71,13 +74,19 @@ public class BilledToolGuard {
     private final Duration keyWindow;
     private final Duration duplicateWindow;
     private final int maxEntries;
+    private final int maxPerCaller;
     private final int maxStoredResultChars;
     private final LongSupplier clock;
 
     /** caller + key -> entry */
     private final LinkedHashMap<String, Entry> byKey = new LinkedHashMap<>();
-    /** request fingerprint (caller + tool + arguments) -> time the request finished */
-    private final LinkedHashMap<String, Long> byFingerprint = new LinkedHashMap<>();
+    /** request fingerprint (caller + tool + arguments) -> who sent it and when it finished */
+    private final LinkedHashMap<String, Seen> byFingerprint = new LinkedHashMap<>();
+    /** caller -> live entries in byKey / byFingerprint (for the per-caller bound) */
+    private final Map<String, Integer> keysPerCaller = new java.util.HashMap<>();
+    private final Map<String, Integer> fingerprintsPerCaller = new java.util.HashMap<>();
+
+    private record Seen(String caller, long at) { }
     /** request fingerprint -> number of such requests running now (always removed when they finish) */
     private final Map<String, Integer> inFlight = new java.util.HashMap<>();
 
@@ -96,13 +105,15 @@ public class BilledToolGuard {
 
     private static final class Entry {
         final String fingerprint;
+        final String caller;
         final long createdAt;
         String result;      // null while the first request is still running
         boolean resultTruncated;
         boolean maybeSent;  // the first request failed in a way that may still have sent it
 
-        Entry(String fingerprint, long createdAt) {
+        Entry(String fingerprint, String caller, long createdAt) {
             this.fingerprint = fingerprint;
+            this.caller = caller;
             this.createdAt = createdAt;
         }
     }
@@ -160,27 +171,34 @@ public class BilledToolGuard {
                 logger.warn("Billed tool {} for {} ended in an error that may have sent it; retries with its key are blocked",
                         toolName, caller);
             }
-            owner.finish(entryKey, fingerprint, result, outcome);
+            owner.finish(entryKey, fingerprint, caller, result, outcome);
         }
     }
 
     public BilledToolGuard() {
-        this(Duration.ofMinutes(10), Duration.ofSeconds(30), 5_000, 16_384, System::currentTimeMillis);
+        this(Duration.ofMinutes(10), Duration.ofSeconds(30), 5_000, 200, 16_384, System::currentTimeMillis);
     }
 
     @org.springframework.beans.factory.annotation.Autowired
     public BilledToolGuard(
             @Value("${exotel.billed.idempotency-window-seconds:600}") long keyWindowSeconds,
             @Value("${exotel.billed.duplicate-window-seconds:30}") long duplicateWindowSeconds,
-            @Value("${exotel.billed.max-entries:5000}") int maxEntries) {
-        this(Duration.ofSeconds(keyWindowSeconds), Duration.ofSeconds(duplicateWindowSeconds), maxEntries, 16_384,
-                System::currentTimeMillis);
+            @Value("${exotel.billed.max-entries:5000}") int maxEntries,
+            @Value("${exotel.billed.max-per-account:200}") int maxPerCaller) {
+        this(Duration.ofSeconds(keyWindowSeconds), Duration.ofSeconds(duplicateWindowSeconds), maxEntries, maxPerCaller,
+                16_384, System::currentTimeMillis);
     }
 
     BilledToolGuard(Duration keyWindow, Duration duplicateWindow, int maxEntries, int maxStoredResultChars, LongSupplier clock) {
+        this(keyWindow, duplicateWindow, maxEntries, maxEntries, maxStoredResultChars, clock);
+    }
+
+    BilledToolGuard(Duration keyWindow, Duration duplicateWindow, int maxEntries, int maxPerCaller, int maxStoredResultChars,
+                    LongSupplier clock) {
         this.keyWindow = keyWindow;
         this.duplicateWindow = duplicateWindow;
         this.maxEntries = Math.max(1, maxEntries);
+        this.maxPerCaller = Math.max(1, Math.min(maxPerCaller, this.maxEntries));
         this.maxStoredResultChars = Math.max(256, maxStoredResultChars);
         this.clock = clock;
     }
@@ -226,6 +244,8 @@ public class BilledToolGuard {
         if (r.contains("is still running")) return "inflight";
         if (r.contains(" s ago")) return "duplicate_window";
         if (r.contains("different request")) return "key_reused";
+        if (r.contains("from this account")) return "account_limit";
+        if (r.contains("too many billed requests")) return "table_full";
         return "invalid_key";
     }
 
@@ -248,13 +268,18 @@ public class BilledToolGuard {
                         + "arguments is still running, so this looks like a retry and nothing was sent again. Wait for the "
                         + "first request's result. To send it again on purpose, call the tool with a new idempotency_key.");
             }
-            Long seen = byFingerprint.get(fingerprint);
-            if (seen != null && now - seen < duplicateWindow.toMillis()) {
-                long ago = Math.max(0, (now - seen) / 1000);
+            Seen seen = byFingerprint.get(fingerprint);
+            if (seen != null && now - seen.at() < duplicateWindow.toMillis()) {
+                long ago = Math.max(0, (now - seen.at()) / 1000);
                 return Decision.refuse("Error: duplicate request refused. The same " + toolName + " request with the same "
                         + "arguments finished " + ago + " s ago, so this looks like a retry and nothing was sent again. "
                         + "Check the first request's result (e.g. its status or delivery tool) before resending. To send it "
                         + "again on purpose, call the tool with a new idempotency_key.");
+            }
+            if (fingerprintsPerCaller.getOrDefault(caller, 0) >= maxPerCaller) {
+                logger.warn("Billed tool duplicate table: {} has {} sends in the last {} s; refusing", caller,
+                        maxPerCaller, duplicateWindow.toSeconds());
+                return Decision.refuse(accountLimitMessage(duplicateWindow));
             }
             inFlight.merge(fingerprint, 1, Integer::sum);
             return Decision.go(null, fingerprint, this);
@@ -283,15 +308,26 @@ public class BilledToolGuard {
         }
         // Never evict a live key (in flight, maybe-sent or within its window): a retry would then send again.
         // prune() already removed expired keys, so a full table means every entry is live: refuse, nothing sent.
+        if (keysPerCaller.getOrDefault(caller, 0) >= maxPerCaller) {
+            logger.warn("Billed tool idempotency table: {} has {} live keys; refusing a new keyed request", caller, maxPerCaller);
+            return Decision.refuse(accountLimitMessage(keyWindow));
+        }
         if (byKey.size() >= maxEntries) {
             logger.warn("Billed tool idempotency table full ({} live keys): refusing a new keyed request", byKey.size());
             return Decision.refuse("Error: the server is handling too many billed requests right now. Nothing was sent. "
                     + "Retry in a minute with the same idempotency_key.");
         }
-        Entry fresh = new Entry(fingerprint, now);
+        Entry fresh = new Entry(fingerprint, caller, now);
         byKey.put(entryKey, fresh);
+        keysPerCaller.merge(caller, 1, Integer::sum);
         inFlight.merge(fingerprint, 1, Integer::sum);
         return Decision.go(entryKey, fingerprint, this);
+    }
+
+    private String accountLimitMessage(Duration window) {
+        return "Error: too many billed requests from this account in the last " + window.toSeconds() + " s (limit "
+                + maxPerCaller + " per server instance). Nothing was sent. Wait a minute and retry with the same "
+                + "idempotency_key, or spread the sends out.";
     }
 
     /**
@@ -299,7 +335,7 @@ public class BilledToolGuard {
      * anything is accepted: the server's own "Error..." / "Missing ..." / "Unknown tool" answers, a JSON object
      * holding only "message" (the send tools' local validation and error form), "Nothing was sent", or an Exotel 4xx.
      * MAYBE_SENT for timeouts, 5xx, I/O errors, exceptions and any other error, since an unknown failure may have
-     * come after the request was written (VO-6436 review). Everything else is SENT.
+     * come after the request was written. Everything else is SENT.
      */
     public static Outcome classify(String result, boolean threw) {
         if (threw) return Outcome.MAYBE_SENT;
@@ -309,7 +345,7 @@ public class BilledToolGuard {
                 || t.startsWith("Invalid argument:")
                 || onlyMessageField(t);
         // A result that is not an error (e.g. a placed bot call whose StartStream got 409) was sent, whatever text
-        // it carries: only error-shaped answers can be NOT_SENT (VO-6436 review C1).
+        // it carries: only error-shaped answers can be NOT_SENT.
         if (!errorShaped) return Outcome.SENT;
         if (MAYBE_SENT_TEXT.matcher(t).find()) return Outcome.MAYBE_SENT;
         String text = onlyMessageField(t) ? messageField(t) : t;
@@ -335,17 +371,17 @@ public class BilledToolGuard {
         }
     }
 
-    private synchronized void finish(String entryKey, String fingerprint, String result, Outcome outcome) {
+    private synchronized void finish(String entryKey, String fingerprint, String caller, String result, Outcome outcome) {
         long now = clock.getAsLong();
         if (fingerprint != null) {
             inFlight.computeIfPresent(fingerprint, (k, n) -> n > 1 ? n - 1 : null);
-            if (outcome != Outcome.NOT_SENT) remember(byFingerprint, fingerprint, now);
+            if (outcome != Outcome.NOT_SENT) remember(fingerprint, caller, now);
         }
         if (entryKey == null) return;
         Entry entry = byKey.get(entryKey);
         if (entry == null) return; // evicted meanwhile
         if (outcome == Outcome.NOT_SENT) {
-            byKey.remove(entryKey); // nothing was sent: the same key may be used again
+            removeKey(entryKey); // nothing was sent: the same key may be used again
             return;
         }
         if (outcome == Outcome.MAYBE_SENT) {
@@ -406,32 +442,45 @@ public class BilledToolGuard {
 
     private void prune(long now) {
         for (Iterator<Map.Entry<String, Entry>> it = byKey.entrySet().iterator(); it.hasNext(); ) {
-            if (now - it.next().getValue().createdAt >= keyWindow.toMillis()) it.remove();
-            else break; // insertion order == time order
+            Entry e = it.next().getValue();
+            if (now - e.createdAt < keyWindow.toMillis()) break; // insertion order == time order
+            it.remove();
+            decrement(keysPerCaller, e.caller);
         }
         long keep = duplicateWindow.toMillis();
-        for (Iterator<Map.Entry<String, Long>> it = byFingerprint.entrySet().iterator(); it.hasNext(); ) {
-            if (now - it.next().getValue() >= keep) it.remove();
-            else break;
+        for (Iterator<Map.Entry<String, Seen>> it = byFingerprint.entrySet().iterator(); it.hasNext(); ) {
+            Seen seen = it.next().getValue();
+            if (now - seen.at() < keep) break;
+            it.remove();
+            decrement(fingerprintsPerCaller, seen.caller());
         }
     }
 
-    private void remember(LinkedHashMap<String, Long> map, String fingerprint, long now) {
-        map.remove(fingerprint); // re-insert so the map stays in time order
-        map.put(fingerprint, now);
-        evict(map);
+    private void removeKey(String entryKey) {
+        Entry e = byKey.remove(entryKey);
+        if (e != null) decrement(keysPerCaller, e.caller);
     }
 
-    /** Bounds the 30 s duplicate-fingerprint table (keys are never evicted; see decide()). */
-    private <V> void evict(LinkedHashMap<String, V> map) {
-        Iterator<String> it = map.keySet().iterator();
+    private void remember(String fingerprint, String caller, long now) {
+        Seen old = byFingerprint.remove(fingerprint); // re-insert so the map stays in time order
+        if (old != null) decrement(fingerprintsPerCaller, old.caller());
+        byFingerprint.put(fingerprint, new Seen(caller, now));
+        fingerprintsPerCaller.merge(caller, 1, Integer::sum);
+        // Overall bound for the 30 s duplicate table (keys are never evicted; see decide()). Each caller is already
+        // held to maxPerCaller, so reaching this takes many accounts at once.
         int dropped = 0;
-        while (map.size() > maxEntries && it.hasNext()) {
-            it.next();
+        for (Iterator<Map.Entry<String, Seen>> it = byFingerprint.entrySet().iterator();
+             byFingerprint.size() > maxEntries && it.hasNext(); ) {
+            Seen s = it.next().getValue();
             it.remove();
+            decrement(fingerprintsPerCaller, s.caller());
             dropped++;
         }
         if (dropped > 0) logger.warn("Billed tool duplicate table full: dropped {} unexpired fingerprint(s)", dropped);
+    }
+
+    private static void decrement(Map<String, Integer> counts, String caller) {
+        counts.computeIfPresent(caller, (k, n) -> n > 1 ? n - 1 : null);
     }
 
     synchronized int size() {
