@@ -119,7 +119,7 @@ function isExotelUrl(url) {
 /**
  * `allowCustomHost` undefined: the global --allow-custom-host flag decides (every command except the agent relay).
  * true / false: the caller decided (`exotel mcp proxy` passes false). The environment never unlocks a custom host:
- * an agent's settings, an IDE terminal profile or a cloned repo can set variables nobody sees (VO-6436).
+ * an agent's settings, an IDE terminal profile or a cloned repo can set variables nobody sees.
  */
 function assertExotelHost(url, { allowCustomHost } = {}) {
   let u;

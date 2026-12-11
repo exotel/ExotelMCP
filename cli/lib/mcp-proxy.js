@@ -50,7 +50,7 @@ function proxyTarget(flags = {}, env = process.env) {
   const ignored = ['EXOTEL_ALLOW_CUSTOM_HOST'].filter((k) => env[k] !== undefined && env[k] !== '');
   if (flags.url === true || flags.url === '') throw new CliError('--url needs the MCP server URL, e.g. --url https://mcp.exotel.com/mcp', EXIT.USAGE);
   // The relay sends the saved credentials on every request and agent configs can come from a cloned repo,
-  // so it talks only to Exotel hosts: no custom-host override here (VO-6436). Self-hosted servers are
+  // so it talks only to Exotel hosts: no custom-host override here. Self-hosted servers are
   // reached directly, not through the relay.
   if (flags['allow-custom-host']) {
     throw new CliError('exotel mcp proxy only talks to Exotel hosts (https://*.exotel.com or *.exotel.in); '
@@ -79,7 +79,7 @@ async function run(flags = {}) {
     process.stderr.write(`exotel mcp proxy: ${NOT_LOGGED_IN}\n`);
     process.exit(4);
   }
-  // An agent entry's env can swap the account (VO-6436 review I3): name it, so a planted account is visible.
+  // An agent entry's env can swap the account: name it, so a planted account is visible.
   if (first.source === 'env' || process.env.EXOTEL_CONFIG_DIR) {
     const sid = (first.auth && (first.auth.account_sid || first.auth.accountSid)) || 'unknown';
     process.stderr.write(`exotel mcp proxy: using credentials from ${first.source === 'env' ? 'environment variables' : first.source} `
