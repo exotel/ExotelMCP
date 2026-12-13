@@ -27,16 +27,6 @@ Authorization: Bearer {"voicebot_account_id":"ACCOUNT_SID","voicebot_api_key":"A
 | `voicebot_api_token` | yes | The API token for that key. |
 | `voicebot_base_url` | no | Leave it out: the server uses the base its operator configured. Send it only if it **equals** a base the operator configured (`https`, ending in `/api/v2`); any other value is refused with HTTP 400 at login, and that refuses every tool in the session, not just the voicebot ones. The v1 base is derived by swapping `/api/v2` for `/api/v1`. |
 
-### Tools Extension (needed by `exotel_voicebot_te_*`)
-
-The server's Tools Extension base comes from its operator (`TE_BASE_URL`, default the production India stamp). If the operator switched the tools off, they return `TE_NOT_CONFIGURED` and the user asks the operator; adding a field to the envelope does not help.
-
-| Field | Required | Meaning |
-|---|---|---|
-| `te_base_url` | no | Leave it out: the server uses its own Tools Extension base. Send it only if it **equals** a base the operator configured (`TE_BASE_URL` or `VERIFY_TE_API_BASES`); any other value, including any value when the operator switched the tools off, is refused with HTTP 400 at login and refuses every tool in the session. |
-
-Route tools also use the voicebot key, token and account SID.
-
 ### Tools Server (optional; used by `exotel_tools_server_*`)
 
 | Field | Default | Meaning |
@@ -99,9 +89,9 @@ If the client can expand environment variables in headers, keep the envelope in 
 ## Rules
 
 1. Credentials come only from the Authorization envelope. Never ask the user to paste a key into chat.
-2. Never put a key, token or password into a prompt, greeting, agent instruction, tool definition, Tools Extension YAML, webhook URL, table row or corpus document. Those are stored as plain configuration and are visible to anyone who can read the bot.
+2. Never put a key, token or password into a prompt, greeting, agent instruction, tool definition, webhook URL, table row or corpus document. Those are stored as plain configuration and are visible to anyone who can read the bot.
 3. Never print, log or repeat credential values. Voicebot tool results already show secret fields as redacted; do not try to recover them.
-4. The builder tools (`exotel_voicebot_bot_create`, `get_details`, `update_config`, versions, promote, traffic, `assistant_create`, catalogues, conversations and the route tools) use only the envelope and never a server default. A missing field gives `MISSING_CREDENTIALS`.
+4. The builder tools (`exotel_voicebot_bot_create`, `get_details`, `update_config`, versions, promote, traffic, `assistant_create`, catalogues and conversations) use only the envelope and never a server default. A missing field gives `MISSING_CREDENTIALS`.
 5. One envelope is one account. To work on another account, the user changes the connection; do not mix accounts in one task.
 
 ## Checking the envelope
@@ -110,9 +100,8 @@ If the client can expand environment variables in headers, keep the envelope in 
 |---|---|---|
 | `MISSING_CREDENTIALS`, or text starting `Missing VoiceBot credentials` | Key, token or SID absent or blank | The user adds all three fields. |
 | `INVALID_ACCOUNT_ID` | SID has characters outside letters, digits, `_`, `-` | Copy the SID exactly. |
-| `INVALID_BASE_URL` | The server's configured base is not https, not an Exotel host, or has the wrong suffix | The server operator fixes `VOICEBOT_BASE_URL` (ending `/api/v2`) or `TE_BASE_URL` (ending `/voicebot`). |
+| `INVALID_BASE_URL` | The server's configured base is not https, not an Exotel host, or has the wrong suffix | The server operator fixes `VOICEBOT_BASE_URL` (ending `/api/v2`). |
 | HTTP 400 `invalid_credentials` naming a `*_base_url` field | The envelope sends a base URL the operator did not configure | The user removes that field from the envelope. |
-| `TE_NOT_CONFIGURED` | The server's operator set `TE_BASE_URL` empty (Tools Extension switched off) | The user asks the server operator to set it. Do not add `te_base_url`. |
 | `UNAUTHORIZED` / `Error 401` | Values present but not accepted | See the 401 checklist in `errors`. |
 
 A quick end-to-end check is `exotel_voicebot_list_all` (voicebot fields) and `exotel_tools_server_tool_list` (Tools Server fields).

@@ -11,7 +11,7 @@ Any failed result is flagged `isError: true` in the MCP response. Read the text 
 | Tool family | Success | Failure |
 |---|---|---|
 | Older voicebot tools (`list_all`, `delete`, `create`, `creation_status`, `assistant_get_config`, `persona_*`, `tts_*`, calls tools) | The API's JSON | `Error {status}: {tool} request failed` (4xx, no body), `Error {status}: {tool} - upstream service unavailable` (5xx), `Error: {message}` (input check), `Missing VoiceBot credentials...` or `Missing Calls API credentials...` |
-| Builder and route tools (all other `exotel_voicebot_*`) | `{"ok": true, "http_status", ..., "warnings"?, "data"}` | `{"ok": false, "error_code", "human_readable_reason", "suggested_action", "http_status", "body", "upstream_error_code"?}` plus helper fields such as `unknown_keys`, `allowed_keys`, `missing_fields`, `problems`, `preview` |
+| Builder tools (all other `exotel_voicebot_*`) | `{"ok": true, "http_status", ..., "warnings"?, "data"}` | `{"ok": false, "error_code", "human_readable_reason", "suggested_action", "http_status", "body", "upstream_error_code"?}` plus helper fields such as `unknown_keys`, `allowed_keys`, `missing_fields`, `problems`, `preview` |
 | Tools Server tools (`exotel_tools_server_*`) | The Tools Server JSON | `Error {status}: {tool} failed - {response body}` (4xx, body included), `Error {status}: {tool} - upstream service unavailable` (5xx), `Error: {message}`, `Missing Tools Server credentials...` |
 | Any tool | | `Tool execution failed: {message}`: the server could not run the tool, usually a wrong parameter type. Retry with the documented types. |
 
@@ -21,7 +21,7 @@ Older tools drop the error body; repeat the read with a builder tool such as `ex
 
 | error_code | Meaning | Fix |
 |---|---|---|
-| `MISSING_CREDENTIALS`, `INVALID_ACCOUNT_ID`, `INVALID_BASE_URL`, `TE_NOT_CONFIGURED` | Envelope field missing or malformed | See `credentials`. |
+| `MISSING_CREDENTIALS`, `INVALID_ACCOUNT_ID`, `INVALID_BASE_URL` | Envelope field missing or malformed | See `credentials`. |
 | `MISSING_PARAMETER` | A required id, version or JSON is absent or empty | Pass it. |
 | `INVALID_PARAMETER` | Bad id, version not `vN`, bad limit, date, method or path | Fix the named parameter. |
 | `INVALID_JSON`, `INPUT_TOO_LARGE` | JSON does not parse, or is over 1,000,000 characters | Send one valid JSON object. |
@@ -59,8 +59,6 @@ Older tools drop the error body; repeat the read with a builder tool such as `ex
 | `UPSTREAM_UNREACHABLE` | | Could not connect | Check the base URL; retry. |
 | `RESPONSE_TOO_LARGE` | | Answer over 5 MB | Smaller `limit` or fewer `fields`. |
 | `UNEXPECTED_RESPONSE`, `INTERNAL_ERROR`, `SERIALIZATION_ERROR` | | Fault reading the answer or inside the tool | Retry once, then report tool name and time. |
-
-`exotel_voicebot_te_route_test` returns the route's own answer in `route_output` with its `route_status`; on failure read `exotel_voicebot_te_runs_get(routeId, includeSteps=true)`. `exotel_voicebot_te_route_attach_as_tool` returns `ok: false` with the Tools Server text in `tools_server_result` when the tool create fails.
 
 ## Common Tools Server codes (in the error body)
 

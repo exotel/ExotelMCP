@@ -130,8 +130,6 @@ public class SetupTools {
             + "- `voicebot_api_token` — Same page as above\n"
             + "- `voicebot_account_id` — Your VoiceBot account identifier (case-sensitive)\n"
             + "- `voicebot_base_url` — (optional) leave it out; send it only if it equals a base the server operator configured\n"
-            + "- `te_base_url` — leave it out; the exotel_voicebot_te_* tools use the server's TE_BASE_URL (a value that "
-            + "does not equal a configured base rejects every request)\n"
             + "- `calls_api_key` — my.exotel.com → API Settings (for placing calls)\n"
             + "- `calls_api_token` — Same page as above\n"
             + "- `calls_account_id` — Your Exotel account SID\n\n"
@@ -140,7 +138,7 @@ public class SetupTools {
             + "- Place outbound AI-powered calls\n"
             + "- Version bots safely: draft, test, promote or split traffic\n"
             + "- Configure assistants, personas, voices and webhooks\n"
-            + "- Attach tools (HTTP APIs, lookup tables, knowledge bases, Tools Extension routes)\n"
+            + "- Attach tools (HTTP APIs, lookup tables, knowledge bases)\n"
             + "- Read conversations and transcripts\n\n"
             + "Start with `exotel_voicebot_guide` (topic \"start\") for how-tos, use-case playbooks and known problems.\n\n";
     }

@@ -10,7 +10,7 @@ Fixes that write config, move traffic or delete need the user's yes.
 
 | Slug | Symptom | Cause | Fix |
 |---|---|---|---|
-| `tag-text-stripped` | A placeholder or XML-style section in angle brackets vanished after a save; double spaces remain | The API deletes tag-shaped text (`<` then a letter, `/`, `!` or `?`, up to `>`) from every non-credential string: prompts, greetings, summary prompts, webhook templates, route YAML, tool definitions | Use `{name}` and markdown headings; `a < 5` survives. Diff stored text after each write |
+| `tag-text-stripped` | A placeholder or XML-style section in angle brackets vanished after a save; double spaces remain | The API deletes tag-shaped text (`<` then a letter, `/`, `!` or `?`, up to `>`) from every non-credential string: prompts, greetings, summary prompts, webhook templates, tool definitions | Use `{name}` and markdown headings; `a < 5` survives. Diff stored text after each write |
 | `field-not-stored` | Write succeeded, field reads back empty | Unknown nested keys are dropped; an unparsable `filler_config`, `pii_masking_config` or `variants` is stored as null | Compare `get_details(botId, version)` with what you sent; missing = failed write |
 | `old-source-version` | New version lost settings added later | A version is `sourceVersion` + your `dataJson` | Use `latest` unless rolling back; diff before promoting |
 | `agents-full-list` | An agent or tool disappeared after an edit | `agents` is the complete list; a changed agent keeps only the `mcp_tools` sent | Send every agent with its `id` and all its tools |
@@ -56,11 +56,10 @@ Fixes that write config, move traffic or delete need the user's yes.
 | `tool-not-found` | "Tool X not found in server tool_server" (every call dies) or "X is not a valid tool, try one of []" | Tool inactive, untested, renamed, or its table deleted | Check `tool_list`; activate a tested version; match names exactly |
 | `tool-activate-needs-test` | 400 `TS10003` on activate | That version has no passing test | Test that version; send `status` with `currentVersionId` |
 | `tool-name-taken` | 409 `TS10002` on create | No tool delete; names are never reused | New version of the old tool; never use real names for tests |
-| `shared-resource-delete` | Other bots fail after a table, corpus or route was deleted | Account-wide; a table delete deactivates every tool on it; route changes hit every bot at once | Get a yes first. After a table delete: new table, then a new version of the old tool with its `data_table_id`, test, activate |
+| `shared-resource-delete` | Other bots fail after a table or corpus was deleted | Account-wide; a table delete deactivates every tool on it | Get a yes first. After a table delete: new table, then a new version of the old tool with its `data_table_id`, test, activate |
 | `tabular-missing-filter` | Lookup returns other callers' rows | A missing filter value is dropped, so the first rows come back | Preset from an always-present key (`""` matches nothing), `limit` 1; test the missing case |
 | `slow-tool-holds-turns` | Bot silent long after a tool call | A running tool holds later turns (10 s deadline) | Fast backends, short upstream timeouts |
 | `kb-empty-chunks` | Knowledge tool returns empty `_kb_chunks` | Corpus not `ready`, or deleted | `corpus_get` until `ready` |
-| `te-body-string` | `${body[x]}` empty in a route | Body arrives as a string | `unmarshal` first |
 
 ## Limits and reading calls
 

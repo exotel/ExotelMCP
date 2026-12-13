@@ -86,23 +86,131 @@ public class StreamableHttpConfig {
     @org.springframework.beans.factory.annotation.Value("${exotel.tools.server.base.url:https://tools-server-prod.mum1.exotel.com}")
     private String toolsServerBaseUrl = "https://tools-server-prod.mum1.exotel.com";
 
-    @org.springframework.beans.factory.annotation.Value("${exotel.voicebot.te.base.url:https://voicebot-te.in.exotel.com/voicebot}")
-    private String teBaseUrl = "https://voicebot-te.in.exotel.com/voicebot";
-
     private static boolean blank(String value) {
         return value == null || value.isBlank();
     }
 
     /**
+     * CV-3871: true (the default) keeps the built-in voicebot and Tools Server tools; VOICEBOT_LEGACY_TOOLS=false
+     * uses the services' endpoints. The default stays true until the services serve their endpoints, so a plain
+     * deploy changes nothing for callers.
+     */
+    @org.springframework.beans.factory.annotation.Value("${exotel.voicebot.legacy-tools:true}")
+    private boolean legacyVoicebotTools = true;
+
+    /** The tools of the voicebot application's and the Tools Server's own MCP endpoints (CV-3871). */
+    @Autowired(required = false)
+    private com.example.mcp_api.service.RemoteVoicebotTools remoteVoicebotTools;
+
+    /**
+     * Built-in tools the voicebot and Tools Server MCP endpoints replace ({@link FederatedToolNames}). The federated
+     * setup hides them; the other built-in tools (place_call, call_status, list_phone_numbers, guide,
+     * tools_server_tenant_create) stay, as no endpoint serves them.
+     */
+    static final java.util.Set<String> REPLACED_BY_FEDERATED = FederatedToolNames.REPLACEMENTS.keySet();
+
+    /** Federated when the legacy flag is not set and the remote-tools service is present. */
+    boolean federated() {
+        return !legacyVoicebotTools && remoteVoicebotTools != null;
+    }
+
+    /**
+     * A replaced built-in is hidden only when the endpoint offers this caller that built-in's own replacement. A
+     * caller keeps the built-in when its endpoint is switched off, failing or unreachable, when the replacement is
+     * filtered out here (read-only mode, deny list), or when the service build does not have it.
+     */
+    boolean replacedForThisCaller(String toolName) {
+        if (!federated() || !REPLACED_BY_FEDERATED.contains(toolName)) return false;
+        return remoteVoicebotTools.namesFrom(FederatedToolNames.source(toolName)).contains(replacementName(toolName));
+    }
+
+    /** The built-ins whose replacement this listing offers; empty in the legacy setup. */
+    java.util.Set<String> replacedBuiltIns(com.example.mcp_api.service.RemoteVoicebotTools.Listing listing) {
+        java.util.Set<String> replaced = new java.util.HashSet<>();
+        if (listing == null) return replaced;
+        java.util.Map<String, java.util.Set<String>> namesBySource = new java.util.HashMap<>();
+        for (String builtIn : REPLACED_BY_FEDERATED) {
+            String source = FederatedToolNames.source(builtIn);
+            if (namesBySource.computeIfAbsent(source, listing::namesFrom).contains(replacementName(builtIn))) {
+                replaced.add(builtIn);
+            }
+        }
+        return replaced;
+    }
+
+    /** The endpoint tool, with this server's prefix, that replaces a built-in. */
+    private String replacementName(String builtIn) {
+        return remoteVoicebotTools.prefix() + FederatedToolNames.REPLACEMENTS.get(builtIn);
+    }
+
+    /**
+     * Text written with the built-in tool names, shown with the names of the tools this caller has: only the
+     * built-ins in {@code replaced} are renamed.
+     */
+    String withThisCallersToolNames(String text, java.util.Set<String> replaced) {
+        return replaced.isEmpty() ? text
+                : FederatedToolNames.renameReplaced(text, remoteVoicebotTools.prefix(), replaced);
+    }
+
+    static final String FEDERATED_GUIDE_NOTE = "> Tool names on this page are the ones this account has. "
+            + "The parameters of a tool can differ from the examples here: read the tool's input schema before you call it.\n\n";
+
+    /** A guide page for this caller: its own tool names, and a note that the examples' parameters can differ. */
+    String guideForThisCaller(String markdown) {
+        if (markdown == null || !federated()) return markdown;
+        java.util.Set<String> replaced = replacedBuiltIns(remoteVoicebotTools.snapshot());
+        if (replaced.isEmpty()) return markdown;
+        return FEDERATED_GUIDE_NOTE + withThisCallersToolNames(markdown, replaced);
+    }
+
+
+    /**
      * True when the operator switched this tool's product off by leaving its base URL empty:
-     * VOICEBOT_BASE_URL takes every exotel_voicebot_* tool, TE_BASE_URL the exotel_voicebot_te_* tools and
-     * TOOLS_SERVER_BASE_URL every exotel_tools_server_* tool. The read-only guide is never switched off.
+     * VOICEBOT_BASE_URL takes every exotel_voicebot_* tool and TOOLS_SERVER_BASE_URL every exotel_tools_server_*
+     * tool. The read-only guide is never switched off.
      */
     boolean isSwitchedOff(String toolName) {
+        if (toolName != null && replacedForThisCaller(toolName)) return true;
+        return isSwitchedOffByBaseUrl(toolName);
+    }
+
+    /**
+     * {@link #isSwitchedOff(String)} for one tools/list: the replaced built-ins are worked out once per request
+     * and passed in, so the check of each built-in tool does not ask the endpoints again.
+     */
+    boolean isSwitchedOff(String toolName, java.util.Set<String> replaced) {
+        if (toolName != null && replaced.contains(toolName)) return true;
+        return isSwitchedOffByBaseUrl(toolName);
+    }
+
+    /** Names of the tools this server implements itself (not the endpoint tools), read once from the annotations. */
+    private volatile java.util.Set<String> builtInToolNames;
+
+    boolean isBuiltIn(String toolName) {
+        java.util.Set<String> names = builtInToolNames;
+        if (names == null) {
+            names = new java.util.HashSet<>();
+            for (Object service : toolServices()) {
+                for (Method method : service.getClass().getDeclaredMethods()) {
+                    Tool tool = method.getAnnotation(Tool.class);
+                    if (tool != null) names.add(tool.name());
+                }
+            }
+            builtInToolNames = names;
+        }
+        return names.contains(toolName);
+    }
+
+    /** Only the VoiceBot and Tools Server tools name the tools the endpoints replace. */
+    private static boolean namesVoicebotTools(String toolName) {
+        return toolName.startsWith("exotel_voicebot_") || toolName.startsWith("exotel_tools_server_");
+    }
+
+    private boolean isSwitchedOffByBaseUrl(String toolName) {
         if (toolName == null || "exotel_voicebot_guide".equals(toolName)) return false;
         if (toolName.startsWith("exotel_tools_server_")) return blank(toolsServerBaseUrl);
         if (!toolName.startsWith("exotel_voicebot_")) return false;
-        return blank(voicebotBaseUrl) || (toolName.startsWith("exotel_voicebot_te_") && blank(teBaseUrl));
+        return blank(voicebotBaseUrl);
     }
 
     /**
@@ -303,16 +411,25 @@ public class StreamableHttpConfig {
     private Map<String, Object> createToolsListResponse(Object id) {
         List<Map<String, Object>> tools = new ArrayList<>();
         java.util.Set<String> toolsets = requestedToolsets();
-        
+        // Each endpoint is read once for this answer: which endpoints serve, the Tools Server's names and the
+        // endpoint tools all come from this one snapshot, so a failing endpoint is asked at most once.
+        com.example.mcp_api.service.RemoteVoicebotTools.Listing remoteListing =
+                federated() ? remoteVoicebotTools.snapshot() : null;
+        // The built-ins hidden for this caller: those whose own replacement the endpoints offer it now.
+        java.util.Set<String> replaced = replacedBuiltIns(remoteListing);
+
         for (Object service : toolServices()) {
             Method[] methods = service.getClass().getDeclaredMethods();
             for (Method method : methods) {
                 Tool toolAnnotation = method.getAnnotation(Tool.class);
-                if (toolAnnotation != null && !isSwitchedOff(toolAnnotation.name())
+                if (toolAnnotation != null && !isSwitchedOff(toolAnnotation.name(), replaced)
                         && inToolsets(toolAnnotation.name(), toolsets)) {
+                    // Other products' tools never name a replaced tool, so their text is left as written.
+                    java.util.Set<String> renamed = namesVoicebotTools(toolAnnotation.name()) ? replaced : java.util.Set.of();
                     Map<String, Object> toolInfo = new HashMap<>();
                     toolInfo.put("name", toolAnnotation.name());
-                    toolInfo.put("description", withGuidePointer(toolAnnotation.name(), toolAnnotation.description()));
+                    toolInfo.put("description", withThisCallersToolNames(
+                            withGuidePointer(toolAnnotation.name(), toolAnnotation.description()), renamed));
                     
                     // Generate input schema based on method parameters
                     Map<String, Object> inputSchema = new HashMap<>();
@@ -350,7 +467,7 @@ public class StreamableHttpConfig {
 
                         ToolParam toolParam = param.getAnnotation(ToolParam.class);
                         if (toolParam != null && toolParam.description() != null && !toolParam.description().isBlank()) {
-                            property.put("description", toolParam.description());
+                            property.put("description", withThisCallersToolNames(toolParam.description(), renamed));
                         }
                         
                         properties.put(paramName, property);
@@ -368,6 +485,24 @@ public class StreamableHttpConfig {
             }
         }
             
+        // Federated: the endpoints' tools come after the built-in ones; a built-in name is never replaced.
+        if (remoteListing != null) {
+            java.util.Set<Object> builtIn = new java.util.HashSet<>();
+            tools.forEach(tool -> builtIn.add(tool.get("name")));
+            // An endpoint tool carries the voicebot prefix whichever service it comes from, so the toolserver
+            // toolset is matched on where the tool comes from, not on its name.
+            java.util.Set<String> fromToolsServer = remoteListing.namesFrom(FederatedToolNames.TOOLS_SERVER);
+            for (Map<String, Object> remote : remoteListing.tools()) {
+                Object name = remote.get("name");
+                boolean wanted = fromToolsServer.contains(name)
+                        ? toolsets.isEmpty() || toolsets.contains("toolserver")
+                        : inToolsets(String.valueOf(name), toolsets);
+                if (!builtIn.contains(name) && wanted) {
+                    tools.add(remote);
+                }
+            }
+        }
+
         Map<String, Object> result = Map.of("tools", tools);
         return Map.of(
             "jsonrpc", "2.0",
@@ -392,9 +527,14 @@ public class StreamableHttpConfig {
             Object toolResult = null;
             boolean isError = false;
 
-            if (isSwitchedOff(toolName)) {
-                Map<String, Object> off = Map.of("type", "text", "text",
-                        toolName + " is switched off on this server. Do not retry it; tell the user this is not available here.");
+            // Switch-off applies to this server's own tools. An endpoint tool is offered or not by its source:
+            // RemoteVoicebotTools takes the voicebot endpoint off with VOICEBOT_BASE_URL and the Tools Server
+            // endpoint with TOOLS_SERVER_BASE_URL, whatever prefix its tools carry.
+            if (isBuiltIn(toolName) && isSwitchedOff(toolName)) {
+                String replacement = replacedForThisCaller(toolName) ? replacementName(toolName) : null;
+                Map<String, Object> off = Map.of("type", "text", "text", replacement != null
+                        ? toolName + " is not offered on this account. Call " + replacement + " instead; its input schema lists the parameters."
+                        : toolName + " is switched off on this server. Do not retry it; tell the user this is not available here.");
                 return Map.of("jsonrpc", "2.0", "id", id, "result", Map.of("content", List.of(off), "isError", true));
             }
 
@@ -463,12 +603,21 @@ public class StreamableHttpConfig {
                         
                         // Invoke the method
                         toolResult = method.invoke(service, methodArgs);
+                        if ("exotel_voicebot_guide".equals(toolName) && toolResult instanceof String page) {
+                            toolResult = guideForThisCaller(page);
+                        }
                         break;
                     }
                 }
                 if (toolResult != null) break; // Exit if tool was found and executed
             }
             
+            if (toolResult == null && federated()) {
+                Map<String, Object> remoteResult = remoteVoicebotTools.callTool(toolName, arguments);
+                if (remoteResult != null) {
+                    return Map.of("jsonrpc", "2.0", "id", id, "result", remoteResult);
+                }
+            }
             if (toolResult == null) {
                 toolResult = "Unknown tool: " + toolName;
                 isError = true;
@@ -1594,7 +1743,7 @@ public class StreamableHttpConfig {
         if (uri.startsWith(com.example.mcp_api.docs.McpDocsRegistry.URI_PREFIX)) {
             return docsRegistry.find(uri)
                 .map(doc -> createTextResourceContent(doc.uri(), "voicebot-" + doc.topic().replace('/', '-'), doc.title(),
-                    "text/markdown", doc.markdown()))
+                    "text/markdown", guideForThisCaller(doc.markdown())))
                 .orElse(null);
         }
         switch (uri) {

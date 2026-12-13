@@ -2,9 +2,9 @@
 topic: safe-changes
 title: Safe changes and rollback
 description: What each write affects beyond the object you change, what to save before it, and how to roll it back.
-tools: exotel_voicebot_bot_version_promote, exotel_voicebot_bot_traffic_set, exotel_voicebot_persona_update, exotel_voicebot_delete, exotel_voicebot_te_route_update, exotel_voicebot_te_route_delete, exotel_tools_server_tool_update, exotel_tools_server_table_delete, exotel_tools_server_table_row_delete, exotel_tools_server_corpus_delete, exotel_tools_server_corpus_documents_update
+tools: exotel_voicebot_bot_version_promote, exotel_voicebot_bot_traffic_set, exotel_voicebot_persona_update, exotel_voicebot_delete, exotel_tools_server_tool_update, exotel_tools_server_table_delete, exotel_tools_server_table_row_delete, exotel_tools_server_corpus_delete, exotel_tools_server_corpus_documents_update
 ---
-Many objects are shared across bots. A write that looks local can change every bot in the account that uses the same assistant, persona, tool, table, corpus or route. Before any LIVE or DESTRUCTIVE call (see `start`), find who else uses the object, save what you need to undo it, and get the user's yes.
+Many objects are shared across bots. A write that looks local can change every bot in the account that uses the same assistant, persona, tool, table or corpus. Before any LIVE or DESTRUCTIVE call (see `start`), find who else uses the object, save what you need to undo it, and get the user's yes.
 
 ## Blast radius of each write
 
@@ -21,8 +21,6 @@ Many objects are shared across bots. A write that looks local can change every b
 | `exotel_tools_server_table_delete` | Deletes all rows. Every `tabular_data` tool on the table stops working, and bots naming those tools fail at call start. | At once |
 | `exotel_tools_server_corpus_documents_update` | Answers of every bot whose `knowledge_base` tool uses the corpus. | When status returns to `ready` |
 | `exotel_tools_server_corpus_delete` | Every `knowledge_base` tool on the corpus. No in-use check. | At once |
-| `exotel_voicebot_te_route_update` | Every tool and bot that calls the route's URL. A new `pathSuffix` breaks callers of the old URL. | At once, no draft |
-| `exotel_voicebot_te_route_delete` | Every tool and bot that calls the route. | At once |
 
 ## Find who uses an object
 
@@ -32,7 +30,6 @@ Many objects are shared across bots. A write that looks local can change every b
 | Persona | `exotel_voicebot_assistant_get_config` on each assistant in use; compare `persona_id`. |
 | Tool | Read each in-use assistant and search agents' `mcp_tools[].tool_name` for `tool_server.TOOL_NAME`. |
 | Table or corpus | `exotel_tools_server_tool_list`, then `exotel_tools_server_tool_get`: `tabular_data` definitions carry `data_table_id`, `knowledge_base` definitions carry `knowledge_corpus_id`. Then check which agents name those tools. |
-| Route | `exotel_tools_server_tool_get` on openapi tools: the route's `published_url` appears as `servers[0].url` plus the path. |
 
 If the check is too large to finish, say so and ask the user before writing.
 
@@ -47,8 +44,6 @@ If the check is too large to finish, say so and ask the user before writing.
 | Row update or delete | The row from `exotel_tools_server_table_row_get`. |
 | Table delete | `exotel_tools_server_table_get` (columns) and every row from `exotel_tools_server_table_row_list` (page to the end). |
 | Corpus change or delete | The text of each document you remove; the corpus `name`, `description` and document list from `exotel_tools_server_corpus_get`. Corpora have no versions. |
-| Route update | The current version number from `exotel_voicebot_te_route_get`. Old versions stay readable. |
-| Route delete | The route's `name`, `httpMethod`, `pathSuffix` and YAML. |
 
 ## Rollback procedures
 
@@ -77,10 +72,6 @@ If the check is too large to finish, say so and ask the user before writing.
 
 **Corpus deleted.** Recreate with `exotel_tools_server_corpus_create` from the saved documents, wait for `ready`, then give each `knowledge_base` tool a new version with the new `knowledge_corpus_id`, test it and activate it.
 
-**Route update.** Read the old YAML with `exotel_voicebot_te_route_get(routeId, version=N)`, then `exotel_voicebot_te_route_update(routeId, yaml=OLD_YAML, confirm=true)` after the user's yes. That saves it as a new version. Restore `httpMethod` and `pathSuffix` too if they changed.
-
-**Route deleted.** Recreate with `exotel_voicebot_te_route_create` from the saved definition. If the URL differs, give each tool that called it a new version with the new URL, test and activate it.
-
 **Bot deleted.** These tools cannot restore it. Tell the user at once. To keep serving callers, build a replacement with `exotel_voicebot_bot_create` from the config you read before the delete, and point the phone flow at the new bot id.
 
 ## Lower-risk patterns
@@ -89,4 +80,3 @@ If the check is too large to finish, say so and ask the user before writing.
 - To change one bot's prompt when the assistant is shared, consider a new assistant (`exotel_voicebot_assistant_create`) for that bot instead of promoting a fork of the shared one.
 - New tool behaviour: add a tool version, test it, switch with `tool_update`; keep the old version id for rollback.
 - Corpus uploads: small batches, outside peak call hours.
-- Route changes: test a copy as a separate route first, then update the real one.

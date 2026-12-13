@@ -2,7 +2,7 @@
 topic: tools
 title: Tool index
 description: Every voicebot and tools-server tool, what it does, its effect class, its key parameters and its limits.
-tools: exotel_voicebot_list_all, exotel_voicebot_get_details, exotel_voicebot_create, exotel_voicebot_creation_status, exotel_voicebot_bot_create, exotel_voicebot_delete, exotel_voicebot_update_config, exotel_voicebot_bot_versions_list, exotel_voicebot_bot_version_promote, exotel_voicebot_bot_traffic_set, exotel_voicebot_assistant_get_config, exotel_voicebot_assistant_create, exotel_voicebot_catalog_llm_models, exotel_voicebot_catalog_asr_models, exotel_voicebot_catalog_vad_configs, exotel_voicebot_tts_list_providers, exotel_voicebot_tts_list_voices, exotel_voicebot_persona_list, exotel_voicebot_persona_create, exotel_voicebot_persona_update, exotel_voicebot_place_call, exotel_voicebot_call_status, exotel_voicebot_list_phone_numbers, exotel_voicebot_conversations_list, exotel_voicebot_te_route_list, exotel_voicebot_te_route_get, exotel_voicebot_te_route_create, exotel_voicebot_te_route_update, exotel_voicebot_te_route_delete, exotel_voicebot_te_route_test, exotel_voicebot_te_runs_get, exotel_voicebot_te_route_attach_as_tool, exotel_voicebot_guide, exotel_tools_server_tenant_create, exotel_tools_server_tool_list, exotel_tools_server_tool_get, exotel_tools_server_tool_create, exotel_tools_server_tool_update, exotel_tools_server_tool_version_list, exotel_tools_server_tool_version_get, exotel_tools_server_tool_version_create, exotel_tools_server_tool_version_test, exotel_tools_server_table_list, exotel_tools_server_table_get, exotel_tools_server_table_create, exotel_tools_server_table_update, exotel_tools_server_table_delete, exotel_tools_server_table_row_list, exotel_tools_server_table_row_get, exotel_tools_server_table_row_create, exotel_tools_server_table_row_update, exotel_tools_server_table_row_delete, exotel_tools_server_corpus_list, exotel_tools_server_corpus_get, exotel_tools_server_corpus_create, exotel_tools_server_corpus_documents_update, exotel_tools_server_corpus_delete
+tools: exotel_voicebot_list_all, exotel_voicebot_get_details, exotel_voicebot_create, exotel_voicebot_creation_status, exotel_voicebot_bot_create, exotel_voicebot_delete, exotel_voicebot_update_config, exotel_voicebot_bot_versions_list, exotel_voicebot_bot_version_promote, exotel_voicebot_bot_traffic_set, exotel_voicebot_assistant_get_config, exotel_voicebot_assistant_create, exotel_voicebot_catalog_llm_models, exotel_voicebot_catalog_asr_models, exotel_voicebot_catalog_vad_configs, exotel_voicebot_tts_list_providers, exotel_voicebot_tts_list_voices, exotel_voicebot_persona_list, exotel_voicebot_persona_create, exotel_voicebot_persona_update, exotel_voicebot_place_call, exotel_voicebot_call_status, exotel_voicebot_list_phone_numbers, exotel_voicebot_conversations_list, exotel_voicebot_guide, exotel_tools_server_tenant_create, exotel_tools_server_tool_list, exotel_tools_server_tool_get, exotel_tools_server_tool_create, exotel_tools_server_tool_update, exotel_tools_server_tool_version_list, exotel_tools_server_tool_version_get, exotel_tools_server_tool_version_create, exotel_tools_server_tool_version_test, exotel_tools_server_table_list, exotel_tools_server_table_get, exotel_tools_server_table_create, exotel_tools_server_table_update, exotel_tools_server_table_delete, exotel_tools_server_table_row_list, exotel_tools_server_table_row_get, exotel_tools_server_table_row_create, exotel_tools_server_table_row_update, exotel_tools_server_table_row_delete, exotel_tools_server_corpus_list, exotel_tools_server_corpus_get, exotel_tools_server_corpus_create, exotel_tools_server_corpus_documents_update, exotel_tools_server_corpus_delete
 ---
 Classes: R = READ, D = DRAFT, L = LIVE, X = DESTRUCTIVE, C = CALL, E = EXECUTES (see `start`). Optional string parameters may be sent empty. JSON parameters accept an object or a JSON string.
 
@@ -44,19 +44,6 @@ Classes: R = READ, D = DRAFT, L = LIVE, X = DESTRUCTIVE, C = CALL, E = EXECUTES 
 | `exotel_voicebot_call_status` | Call details | R | `callSid` | |
 | `exotel_voicebot_list_phone_numbers` | Account ExoPhones | R | none | Pick `callerId` here. |
 | `exotel_voicebot_conversations_list` | Conversations with filters | R | `botId`, `startDate`, `endDate`, `outcome`, `limit` (20, max 100), `offset`, `fields` | 90 days back. Transcripts ~16 KB per row. |
-
-## Tools Extension routes (use the server's Tools Extension base)
-
-| Tool | Does | Class | Key params | Notes |
-|---|---|---|---|---|
-| `exotel_voicebot_te_route_list` | Routes | R | `limit` (20), `offset` | |
-| `exotel_voicebot_te_route_get` | One route or version | R | `routeId`, `version` (number), `includeVersions` | |
-| `exotel_voicebot_te_route_create` | New route | L | `name`, `httpMethod`, `pathSuffix`, `yaml`, `changeLog` | Version 1 is served at once. YAML max 128,000 chars. |
-| `exotel_voicebot_te_route_update` | New live version | L | `routeId`, `yaml`, `changeLog`, `httpMethod`, `pathSuffix`, `confirm` | Live at once for every caller. |
-| `exotel_voicebot_te_route_delete` | Soft-delete a route | X | `routeId`, `confirm` | Tools calling it fail at once. |
-| `exotel_voicebot_te_route_test` | Run once | E | `routeId`, `bodyJson`, `headersJson`, `queryParamsJson` | Outbound requests really happen. |
-| `exotel_voicebot_te_runs_get` | Run traces | R | `routeId`, `runId`, `sessionId`, `includeSteps` | |
-| `exotel_voicebot_te_route_attach_as_tool` | Wrap a route as an openapi tool | D | `routeId`, `toolName`, `description`, `inputSchemaJson` | Tool starts inactive. |
 
 ## Tools Server (tenant = account SID)
 
