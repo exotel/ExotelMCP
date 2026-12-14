@@ -25,7 +25,7 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verifyNoInteractions;
 
-/** A product's base URL set empty (VOICEBOT, TOOLS_SERVER, TE) takes its tools out of tools/list and refuses calls. */
+/** A product's base URL set empty (VOICEBOT, TOOLS_SERVER) takes its tools out of tools/list and refuses calls. */
 class EmptyBaseUrlSwitchOffTest {
 
     private StreamableHttpConfig config;
@@ -56,49 +56,37 @@ class EmptyBaseUrlSwitchOffTest {
     @Test
     void withTheDefaultUrlsEveryProductIsOn() {
         Set<String> tools = listed();
-        assertTrue(count(tools, "exotel_voicebot_te_") > 0 && count(tools, "exotel_tools_server_") > 0);
+        assertTrue(count(tools, "exotel_tools_server_") > 0);
         assertTrue(tools.contains("exotel_voicebot_bot_create"));
     }
 
     @Test
-    void emptyVoicebotUrlTakesEveryVoicebotToolIncludingTe() {
+    void emptyVoicebotUrlTakesEveryVoicebotTool() {
         Set<String> before = listed();
-        urls("", "https://tools-server-prod.mum1.exotel.com", "https://voicebot-te.in.exotel.com/voicebot");
+        urls("", "https://tools-server-prod.mum1.exotel.com");
 
         Set<String> after = listed();
         assertEquals(Set.of("exotel_voicebot_guide"), prefixed(after, "exotel_voicebot_"), "only the read-only guide stays");
         assertEquals(count(before, "exotel_tools_server_"), count(after, "exotel_tools_server_"));
         assertOff("exotel_voicebot_bot_create");
-        assertOff("exotel_voicebot_te_route_list");
         verifyNoInteractions(builderTools, voiceBotService);
     }
 
     @Test
     void emptyToolsServerUrlTakesTheToolsServerTools() {
-        urls("https://voicebot.in.exotel.com/voicebot/api/v2", "", "https://voicebot-te.in.exotel.com/voicebot");
+        urls("https://voicebot.in.exotel.com/voicebot/api/v2", "");
 
         Set<String> after = listed();
         assertEquals(0, count(after, "exotel_tools_server_"));
-        assertTrue(after.contains("exotel_voicebot_bot_create") && count(after, "exotel_voicebot_te_") > 0);
+        assertTrue(after.contains("exotel_voicebot_bot_create"));
         assertOff("exotel_tools_server_tool_list");
         verifyNoInteractions(toolsService);
     }
 
     @Test
-    void emptyTeUrlTakesOnlyTheTeTools() {
-        urls("https://voicebot.in.exotel.com/voicebot/api/v2", "https://tools-server-prod.mum1.exotel.com", "");
-
-        Set<String> after = listed();
-        assertEquals(0, count(after, "exotel_voicebot_te_"));
-        assertTrue(after.contains("exotel_voicebot_bot_create") && count(after, "exotel_tools_server_") > 0);
-        assertOff("exotel_voicebot_te_route_create");
-        verifyNoInteractions(builderTools);
-    }
-
-    @Test
-    void allThreeEmptyLeavesEveryOtherProductUntouched() {
+    void bothEmptyLeavesEveryOtherProductUntouched() {
         Set<String> before = listed();
-        urls("", " ", "");
+        urls("", " ");
 
         Set<String> others = before.stream()
                 .filter(n -> !n.startsWith("exotel_voicebot_") && !n.startsWith("exotel_tools_server_"))
@@ -111,10 +99,9 @@ class EmptyBaseUrlSwitchOffTest {
 
     // ---------------------------------------------------------------- helpers
 
-    private void urls(String voicebot, String toolsServer, String te) {
+    private void urls(String voicebot, String toolsServer) {
         ReflectionTestUtils.setField(config, "voicebotBaseUrl", voicebot);
         ReflectionTestUtils.setField(config, "toolsServerBaseUrl", toolsServer);
-        ReflectionTestUtils.setField(config, "teBaseUrl", te);
     }
 
     @SuppressWarnings("unchecked")

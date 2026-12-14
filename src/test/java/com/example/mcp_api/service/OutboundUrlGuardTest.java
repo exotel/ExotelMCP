@@ -232,16 +232,10 @@ class OutboundUrlGuardTest {
     @Test
     void builderToolsRefuseUnsafeUrlsBeforeAnyCall() throws Exception {
         VoiceBotBuilderTools tools = new VoiceBotBuilderTools();
-        JsonNode r = M.readTree(tools.teRouteCreate("peek", "GET", "peek",
-                "- route:\n    from:\n      uri: direct:placeholder\n      steps:\n      - to: {uri: \"https://metadata.google.internal/computeMetadata/v1/\"}\n",
-                null));
-        assertEquals("UNSAFE_URL", r.get("error_code").asText(), r.toString());
-        assertTrue(r.get("unsafe_urls").get(0).asText().contains("metadata.google.internal"), r.toString());
-
         String assistant = "{\"name\":\"a\",\"description\":\"d\",\"instruction\":\"i\",\"agents\":[{\"name\":\"main\","
                 + "\"description\":\"d\",\"instruction\":\"i\",\"llm_config\":{}}],"
                 + "\"mcp_servers\":[{\"name\":\"crm\",\"url\":\"https://127.0.0.1:9000/mcp\"}]}";
-        r = M.readTree(tools.assistantCreate(assistant));
+        JsonNode r = M.readTree(tools.assistantCreate(assistant));
         assertEquals("UNSAFE_URL", r.get("error_code").asText(), r.toString());
         assertTrue(r.get("unsafe_urls").get(0).asText().startsWith("mcp_servers[0].url points at a loopback"), r.toString());
     }
