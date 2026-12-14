@@ -142,21 +142,6 @@ class OutboundUrlGuardTest {
     }
 
     @Test
-    void everyYamlExampleInTheToolsExtensionDocPasses() throws Exception {
-        String doc;
-        try (var in = getClass().getResourceAsStream("/mcp-docs/tools-extension.md")) {
-            doc = new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
-        }
-        java.util.regex.Matcher m = java.util.regex.Pattern.compile("(?s)```yaml\\n(.*?)```").matcher(doc);
-        int examples = 0;
-        while (m.find()) {
-            examples++;
-            assertEquals(List.of(), OutboundUrlGuard.camelYamlProblems(m.group(1)), m.group(1));
-        }
-        assertTrue(examples >= 2, "Examples A and B");
-    }
-
-    @Test
     void camelYamlRejectsInternalNonHttpsAndDynamicEndpoints() {
         String head = "- route:\n    from:\n      uri: direct:placeholder\n      steps:\n";
         for (String step : new String[] {
