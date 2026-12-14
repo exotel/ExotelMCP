@@ -1,5 +1,6 @@
 package com.example.mcp_api.service;
 
+import com.example.mcp_api.util.LogRedact;
 import org.apache.hc.client5.http.impl.classic.HttpClients;
 import org.apache.hc.client5.http.impl.classic.CloseableHttpClient;
 import org.apache.hc.client5.http.impl.io.PoolingHttpClientConnectionManager;
@@ -44,7 +45,17 @@ public class CqaService {
         "cqa.exotel.com"
     );
 
+    /** exotel_cqa_login allows this many failed logins per caller account in the window below. */
+    static final int CQA_LOGIN_MAX_FAILURES = 5;
+    static final long CQA_LOGIN_WINDOW_MS = 15 * 60_000L;
+    /** And at most this many failed logins per target (tenant + username) from all callers together. */
+    static final int CQA_LOGIN_TARGET_MAX_FAILURES = 10;
+
     private final CloseableHttpClient httpClient;
+    LoginAttemptLimiter cqaLoginLimiter =
+        new LoginAttemptLimiter(CQA_LOGIN_MAX_FAILURES, CQA_LOGIN_WINDOW_MS, 10_000, System::currentTimeMillis);
+    LoginAttemptLimiter cqaLoginTargetLimiter =
+        new LoginAttemptLimiter(CQA_LOGIN_TARGET_MAX_FAILURES, CQA_LOGIN_WINDOW_MS, 10_000, System::currentTimeMillis);
     private final ObjectMapper objectMapper = new ObjectMapper();
 
     public CqaService() {
@@ -104,6 +115,8 @@ public class CqaService {
                 throw new IllegalArgumentException(
                     "At least one of audioUrl, transcriptUrl, or transcriptText is required");
             }
+            if (hasAudio) OutboundUrlGuard.requirePublicHttps("audioUrl", audioUrl);
+            if (hasTranscriptUrl) OutboundUrlGuard.requirePublicHttps("transcriptUrl", transcriptUrl);
             if (hasTranscriptText) {
                 int bytes = transcriptText.getBytes(StandardCharsets.UTF_8).length;
                 if (bytes > MAX_TRANSCRIPT_TEXT_BYTES) {
@@ -154,6 +167,7 @@ public class CqaService {
             if (interactions.isEmpty() || interactions.size() > 100) {
                 throw new IllegalArgumentException("Batch must contain 1-100 interactions, got " + interactions.size());
             }
+            requirePublicInteractionUrls(interactions);
 
             Map<String, Object> body = new LinkedHashMap<>();
             body.put("interactions", interactions);
@@ -179,10 +193,11 @@ public class CqaService {
             String columnMappingJson,
             String metadataJson,
             boolean skipDuplicationCheck) {
-        logger.info("CQA ingest file: url={}, format={}", fileUrl, format);
+        logger.info("CQA ingest file: url={}, format={}", LogRedact.url(fileUrl), format);
         try {
             CqaAuthData auth = getCqaAuth();
             String url = auth.baseUrl() + "/ingress/interactions/files";
+            OutboundUrlGuard.requirePublicHttps("fileUrl", fileUrl);
 
             Map<String, Object> body = new LinkedHashMap<>();
             body.put("file_url", fileUrl);
@@ -282,9 +297,10 @@ public class CqaService {
               + "Returns bearer_token from response.data — use it as jwtToken for setup tools. "
               + "Use cqa_account_id from your MCP Authorization header as accountId. "
               + "SECURITY: Credentials are not stored on the server. The JWT token is short-lived. "
+              + "At most 5 failed logins per account, and 10 per CQA user from all callers, in 15 minutes; after that the tool answers RATE_LIMITED with retry_after_seconds. "
               + "Requires cqa_host to be configured in the MCP Authorization header.")
     public Map<String, Object> cqaLogin(String username, String password, String tenantName) {
-        logger.info("CQA login: tenant={}, user={}", tenantName, username);
+        logger.info("CQA login: tenant={}, user={}", tenantName, maskUsername(username));
         try {
             String host = getCqaHostUrl();
             validateHost(host);
@@ -295,7 +311,35 @@ public class CqaService {
             body.put("password", password);
             body.put("tenant_name", tenantName);
 
-            String response = postJsonNoAuth(url, body);
+            String limitKey = cqaLoginKey(AuthContext.current());
+            String targetKey = cqaLoginTargetKey(host, tenantName, username);
+            long waitMs = cqaLoginLimiter.tryAcquire(limitKey);
+            if (waitMs > 0) {
+                logger.info("CQA login rate-limited for caller {} (caller limit)", limitKey);
+                return cqaLoginThrottled(waitMs);
+            }
+            waitMs = cqaLoginTargetLimiter.tryAcquire(targetKey);
+            if (waitMs > 0) {
+                cqaLoginLimiter.refund(limitKey);
+                logger.info("CQA login rate-limited for caller {} (target user limit)", limitKey);
+                return cqaLoginThrottled(waitMs);
+            }
+            String response;
+            try {
+                response = postJsonNoAuth(url, body);
+            } catch (Exception e) {
+                // Only a 4xx answer is a failed password check; a network error or 5xx gives the attempt back.
+                String msg = e.getMessage();
+                if (msg == null || !msg.startsWith("CQA API returned HTTP 4")) {
+                    cqaLoginLimiter.refund(limitKey);
+                    cqaLoginTargetLimiter.refund(targetKey);
+                }
+                throw e;
+            }
+            if (response != null && response.contains("bearer_token")) {
+                cqaLoginLimiter.refund(limitKey);
+                cqaLoginTargetLimiter.refund(targetKey);
+            }
             return parseJsonResponse(response,
                 "Login successful. Use response.data.bearer_token as jwtToken for setup tools.");
         } catch (Exception e) {
@@ -1227,6 +1271,74 @@ public class CqaService {
         }
     }
 
+    /**
+     * The caller identity exotel_cqa_login attempts are counted against: the first account of a set
+     * ExotelCredentialVerifier actually verifies, core account_sid first. cqa_account_id is never used (CQA
+     * credentials cannot be verified, so a caller could rotate it for a fresh window); voicebot_account_id counts
+     * only with its key and token, AI Assist only with Basic or bearer auth (client credentials are not verified).
+     */
+    static String cqaLoginKey(AuthCredentials c) {
+        // Only ids a backend actually accepted in this request (recorded by ExotelCredentialVerifier): a product that
+        // is switched off is never probed, so its account id could otherwise be rotated for a fresh window.
+        java.util.Set<String> proven = c.accountIdsVerifiedElsewhere();
+        if (c.getAccountSid() != null && proven.contains(c.getAccountSid())) return "core:" + c.getAccountSid().trim();
+        if (!proven.isEmpty()) return "account:" + new java.util.TreeSet<>(proven).first().trim();
+        boolean aiAssistVerified = c.aiAssistBasicHeader() != null || c.aiAssistBearerHeader() != null;
+        String sid = c.getAiAssistAccountSid();
+        if (aiAssistVerified && sid != null && !sid.isBlank()) return "aiassist:" + sid.trim();
+        return "anonymous";
+    }
+
+    /** The login target shared by every caller: CQA host, tenant and username, lower-cased. */
+    static String cqaLoginTargetKey(String host, String tenantName, String username) {
+        return (String.valueOf(host) + "|" + String.valueOf(tenantName).trim() + "|" + String.valueOf(username).trim())
+            .toLowerCase(Locale.ROOT);
+    }
+
+    /** For logs: first character plus the e-mail domain (a***@example.com), never the full username. */
+    static String maskUsername(String username) {
+        if (username == null || username.isBlank()) return "(none)";
+        String u = username.trim();
+        int at = u.lastIndexOf('@');
+        return u.charAt(0) + "***" + (at > 0 ? u.substring(at) : "");
+    }
+
+    static Map<String, Object> cqaLoginThrottled(long waitMs) {
+        long seconds = Math.max(1, (waitMs + 999) / 1000);
+        Map<String, Object> err = new LinkedHashMap<>();
+        err.put("error", true);
+        err.put("error_code", "RATE_LIMITED");
+        err.put("message", "Too many exotel_cqa_login attempts for this account or this CQA user: at most "
+            + CQA_LOGIN_MAX_FAILURES + " failed logins per caller account and " + CQA_LOGIN_TARGET_MAX_FAILURES
+            + " per CQA user per " + (CQA_LOGIN_WINDOW_MS / 60_000) + " minutes. Retry after " + seconds + " seconds.");
+        err.put("retry_after_seconds", seconds);
+        err.put("type", "RateLimited");
+        return err;
+    }
+
+    /**
+     * Every string under a key ending in "url" (any case), at any depth of every batch interaction
+     * (nested objects and arrays included), must be a public https URL.
+     */
+    static void requirePublicInteractionUrls(List<?> interactions) {
+        requirePublicUrls(interactions, "interactionsJson", null, 0);
+    }
+
+    private static void requirePublicUrls(Object node, String path, String key, int depth) {
+        if (depth > 64) throw new IllegalArgumentException(path + " is nested too deeply");
+        if (node instanceof Map<?, ?> map) {
+            for (Map.Entry<?, ?> e : map.entrySet()) {
+                String k = String.valueOf(e.getKey());
+                requirePublicUrls(e.getValue(), path + "." + k, k, depth + 1);
+            }
+        } else if (node instanceof List<?> list) {
+            for (int i = 0; i < list.size(); i++) requirePublicUrls(list.get(i), path + "[" + i + "]", key, depth + 1);
+        } else if (node instanceof String value && key != null && !value.isBlank()
+                && key.toLowerCase(Locale.ROOT).endsWith("url")) {
+            OutboundUrlGuard.requirePublicHttps(path, value);
+        }
+    }
+
     /** ponytail: package-visible for unit check of path-id regex. */
     static boolean isPathSafeResourceId(String value) {
         return value != null && !value.isBlank() && RESOURCE_ID_PATTERN.matcher(value).matches();
@@ -1374,7 +1486,8 @@ public class CqaService {
             logger.debug("CQA response: status={} ({}ms)", code, ms);
 
             if (code >= 400) {
-                logger.warn("CQA API error: status={} body={}", code, truncateForLog(responseBody));
+                logger.warn("CQA API error: status={} body={}", code, LogRedact.size(responseBody));
+                logger.debug("CQA API error body: {}", LogRedact.snippet(responseBody));
                 String safeMessage = "CQA API returned HTTP " + code;
                 try {
                     Map<?, ?> errBody = objectMapper.readValue(responseBody, Map.class);

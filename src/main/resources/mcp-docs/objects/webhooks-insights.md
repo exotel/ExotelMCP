@@ -45,7 +45,7 @@ Use `actions`. The flat `{url, auth, timeout_sec, retry_config}` form is depreca
 | Key | Rules |
 |---|---|
 | `action_type` | Only `http`. (`action_name` names an account webhook template instead; never send both) |
-| `config.url` | Required, starts with `http://` or `https://`. Keep the host fixed |
+| `config.url` | Required, starts with `http://` or `https://`, on a public host (private, loopback, link-local and metadata addresses, `localhost` and internal names are refused with `UNSAFE_URL`). Keep the host fixed |
 | `config.auth` | `scheme` `bearer` (sends `config.token` as a Bearer header) or `none`. Reads redact the token; get it from the user |
 | `config.timeout_sec` | 1-30, default 30 |
 | `config.retry_config` | `max_retry` 0-3, `interval_sec` 1-60 |

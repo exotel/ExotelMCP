@@ -1,5 +1,6 @@
 package com.example.mcp_api.service;
 
+import com.example.mcp_api.util.LogRedact;
 import com.example.mcp_api.auth.ExotelHostGuard;
 import com.example.mcp_api.auth.AuthContext;
 import com.example.mcp_api.auth.AuthCredentials;
@@ -40,7 +41,7 @@ import java.util.regex.Pattern;
  * Credentials fall back in order:
  *   1. tools_server_* fields in the Authorization header (if provided)
  *   2. voicebot_* fields in the Authorization header (same key/token/account)
- *   3. @Value defaults from application.properties / env vars
+ * There are no server-default credentials: every call uses only the caller's own.
  */
 @Service
 public class VoiceBotToolsService {
@@ -58,15 +59,6 @@ public class VoiceBotToolsService {
 
     @Value("${exotel.tools.server.base.url:https://tools-server-prod.mum1.exotel.com}")
     private String defaultBaseUrl;
-
-    @Value("${exotel.tools.server.api.key:${exotel.voicebot.api.key:}}")
-    private String defaultApiKey;
-
-    @Value("${exotel.tools.server.api.token:${exotel.voicebot.api.token:}}")
-    private String defaultApiToken;
-
-    @Value("${exotel.tools.server.tenant.id:${exotel.voicebot.account.id:}}")
-    private String defaultTenantId;
 
     @jakarta.annotation.PostConstruct
     void init() {
@@ -89,27 +81,24 @@ public class VoiceBotToolsService {
     }
 
     // ======================== CREDENTIAL RESOLUTION ========================
-    // Priority: tools_server_* header fields → voicebot_* header fields → @Value defaults
+    // Priority: tools_server_* header fields → voicebot_* header fields. Never a server default.
 
     private String getApiKey() {
         AuthCredentials creds = AuthContext.current();
         if (creds.getToolsServerApiKey() != null) return creds.getToolsServerApiKey();
-        if (creds.getVoicebotApiKey() != null) return creds.getVoicebotApiKey();
-        return defaultApiKey;
+        return creds.getVoicebotApiKey();
     }
 
     private String getApiToken() {
         AuthCredentials creds = AuthContext.current();
         if (creds.getToolsServerApiToken() != null) return creds.getToolsServerApiToken();
-        if (creds.getVoicebotApiToken() != null) return creds.getVoicebotApiToken();
-        return defaultApiToken;
+        return creds.getVoicebotApiToken();
     }
 
     private String getTenantId() {
         AuthCredentials creds = AuthContext.current();
         if (creds.getToolsServerTenantId() != null) return creds.getToolsServerTenantId();
-        if (creds.getVoicebotAccountId() != null) return creds.getVoicebotAccountId();
-        return defaultTenantId;
+        return creds.getVoicebotAccountId();
     }
 
     private String getBaseUrl() {
@@ -117,17 +106,69 @@ public class VoiceBotToolsService {
         return creds.effectiveToolsServerBaseUrl(defaultBaseUrl);
     }
 
-    private String requireAuth() {
-        String key = getApiKey();
-        String tenantId = getTenantId();
-        if (key != null && !key.isBlank() && tenantId != null && !tenantId.isBlank()) return null;
-        return "Missing Tools Server credentials.\n\n"
+    /** The answer when the envelope has no Tools Server credentials (UntrustedContent recognises it as ours). */
+    static final String MISSING_CREDENTIALS = "Missing Tools Server credentials.\n\n"
             + "Add voicebot credentials (they are shared with the Tools Server):\n"
             + "  - voicebot_api_key\n"
             + "  - voicebot_api_token\n"
             + "  - voicebot_account_id\n\n"
             + "Or provide tools_server_* overrides if using a different account.\n"
             + "For setup help, use the tool: exotel_setup_guide";
+
+    static final String TENANT_NOT_OWN = "Error: the Tools Server tenant must be your own account SID "
+            + "(the account_sid or voicebot_account_id you authenticated with).";
+
+    private String requireAuth() {
+        String key = getApiKey();
+        String tenantId = getTenantId();
+        if (key == null || key.isBlank() || tenantId == null || tenantId.isBlank()) return MISSING_CREDENTIALS;
+        return tenantProblem(AuthContext.current());
+    }
+
+    /** Defence in depth behind ExotelCredentialVerifier: never act on a tenant other than a verified account. */
+    static String tenantProblem(AuthCredentials creds) {
+        String tenant = creds.effectiveToolsServerTenantId();
+        return tenant != null && creds.accountIdsVerifiedElsewhere().contains(tenant) ? null : TENANT_NOT_OWN;
+    }
+
+    /**
+     * Code tools (type python) run in-process on the Tools Server. This server never creates,
+     * changes, tests or switches on one; they can still be read, listed and switched off.
+     */
+    static String existingToolTypeProblem(String type) {
+        if (type == null || type.isBlank()) {
+            return "Error: could not read this tool's type, so nothing was sent. Check the toolId with exotel_tools_server_tool_get.";
+        }
+        return "python".equalsIgnoreCase(type.trim())
+                ? "Error: this is a code (python) tool. Code tools cannot be changed, tested or switched on through this "
+                        + "server; use an OpenAPI tool instead. Nothing was sent."
+                : null;
+    }
+
+    /** The tool's type from a Tools Server GET (response.data.type, data.type or type), or "" when absent. */
+    static String toolTypeOf(JsonNode body) {
+        for (JsonNode n : new JsonNode[] {body.path("response").path("data"), body.path("data"), body}) {
+            if (n.path("type").isTextual()) return n.path("type").asText();
+        }
+        return "";
+    }
+
+    private String codeToolProblem(String toolId) throws Exception {
+        String url = getBaseUrl() + "/tools/api/v1/tenants/" + getTenantId() + "/tools/" + toolId;
+        ResponseEntity<String> r = restTemplate.exchange(url, HttpMethod.GET, new HttpEntity<>(jsonHeaders()), String.class);
+        String problem = existingToolTypeProblem(toolTypeOf(objectMapper.readTree(r.getBody() == null ? "{}" : r.getBody())));
+        if (problem != null) logger.info("Code tool change refused for tenant {} tool {}", getTenantId(), sanitize(toolId));
+        return problem;
+    }
+
+    /** Tool types this server creates. python runs code in-process, so it is never offered. */
+    static final java.util.Set<String> CREATABLE_TYPES = java.util.Set.of("openapi", "knowledge_base", "tabular_data");
+
+    static String toolTypeProblem(String type) {
+        String t = type == null ? "" : type.trim().toLowerCase(java.util.Locale.ROOT);
+        return CREATABLE_TYPES.contains(t) ? null
+                : "Error: type must be openapi, knowledge_base or tabular_data. Code (python) tools are not available "
+                + "through this server. Nothing was created.";
     }
 
     private HttpHeaders jsonHeaders() {
@@ -168,12 +209,14 @@ public class VoiceBotToolsService {
     }
 
     private String errorMsg(String method, HttpClientErrorException e) {
-        logger.error("{} API error: {} - {}", method, e.getStatusCode(), e.getResponseBodyAsString());
+        logger.error("{} API error: {} - {}", method, e.getStatusCode(), LogRedact.size(e.getResponseBodyAsString()));
+        logger.debug("{} API error body: {}", method, LogRedact.snippet(e.getResponseBodyAsString()));
         return "Error " + e.getStatusCode().value() + ": " + method + " failed — " + e.getResponseBodyAsString();
     }
 
     private String serverError(String method, HttpServerErrorException e) {
-        logger.error("{} server error: {} - {}", method, e.getStatusCode(), e.getResponseBodyAsString());
+        logger.error("{} server error: {} - {}", method, e.getStatusCode(), LogRedact.size(e.getResponseBodyAsString()));
+        logger.debug("{} server error body: {}", method, LogRedact.snippet(e.getResponseBodyAsString()));
         return "Error " + e.getStatusCode().value() + ": " + method + " — upstream service unavailable";
     }
 
@@ -182,12 +225,13 @@ public class VoiceBotToolsService {
     @Tool(name = "exotel_tools_server_tenant_create",
           description = "Creates a new tenant on the Exotel Tools Server. "
               + "Params: tenantId (unique string ID), name (human-readable name). "
-              + "Create it once per account; the tenant id is the account SID.")
+              + "Create it once per account; tenantId must be your own account SID.")
     public String createTenant(String tenantId, String name) {
         logger.info("Creating Tools Server tenant: {}", sanitize(tenantId));
         try {
             String authErr = requireAuth(); if (authErr != null) return authErr;
             if (tenantId == null || tenantId.isBlank()) return "Error: tenantId is required";
+            if (!tenantId.equals(getTenantId())) return TENANT_NOT_OWN;
             if (name == null || name.isBlank()) return "Error: name is required";
 
             ObjectNode payload = objectMapper.createObjectNode();
@@ -269,15 +313,25 @@ public class VoiceBotToolsService {
             String authErr = requireAuth(); if (authErr != null) return authErr;
             if (name == null || name.isBlank()) return "Error: name is required";
             if (type == null || type.isBlank()) return "Error: type is required";
+            String typeErr = toolTypeProblem(type); if (typeErr != null) return typeErr;
             if (definitionJson == null || definitionJson.isBlank()) return "Error: definitionJson is required";
 
             JsonNode definitionNode;
             try { definitionNode = objectMapper.readTree(definitionJson); }
             catch (Exception e) { return "Error: definitionJson is not valid JSON — " + e.getMessage(); }
+            String toolType = type.trim().toLowerCase(java.util.Locale.ROOT);
+            // Every type's definition is checked for URLs (openapi servers/paths; any URL a knowledge base or table
+            // definition might name), so no type can point the Tools Server at an internal address.
+            List<String> urlProblems = "openapi".equals(toolType)
+                    ? OutboundUrlGuard.openApiServerProblems(definitionNode) : OutboundUrlGuard.configUrlProblems(definitionNode);
+            if (!urlProblems.isEmpty()) {
+                logger.info("Tool create refused for tenant {}: {} URL problem(s) in definitionJson", getTenantId(), urlProblems.size());
+                return "Error: " + String.join("; ", urlProblems);
+            }
 
             ObjectNode payload = objectMapper.createObjectNode();
             payload.put("name", name);
-            payload.put("type", type);
+            payload.put("type", toolType);
             if (description != null && !description.isBlank()) payload.put("description", description);
             payload.set("definition", definitionNode);
 
@@ -311,6 +365,10 @@ public class VoiceBotToolsService {
                 payload.put("current_version_id", currentVersionId);
             }
             if (payload.isEmpty()) return "Error: provide at least status or currentVersionId to update";
+            // Switching a tool off is always allowed; switching on or changing its version is not for code tools.
+            if (payload.has("current_version_id") || "active".equals(payload.path("status").asText())) {
+                String codeErr = codeToolProblem(toolId); if (codeErr != null) return codeErr;
+            }
 
             String url = getBaseUrl() + "/tools/api/v1/tenants/" + getTenantId() + "/tools/" + toolId;
             HttpEntity<String> entity = new HttpEntity<>(objectMapper.writeValueAsString(payload), jsonHeaders());
@@ -383,6 +441,9 @@ public class VoiceBotToolsService {
             JsonNode definitionNode;
             try { definitionNode = objectMapper.readTree(definitionJson); }
             catch (Exception e) { return "Error: definitionJson is not valid JSON — " + e.getMessage(); }
+            List<String> urlProblems = OutboundUrlGuard.openApiServerProblems(definitionNode);
+            if (!urlProblems.isEmpty()) return "Error: " + String.join("; ", urlProblems);
+            String codeErr = codeToolProblem(toolId); if (codeErr != null) return codeErr;
 
             ObjectNode payload = objectMapper.createObjectNode();
             payload.set("definition", definitionNode);
@@ -414,6 +475,8 @@ public class VoiceBotToolsService {
             JsonNode testInputs;
             try { testInputs = objectMapper.readTree(testInputsJson); }
             catch (Exception e) { return "Error: testInputsJson is not valid JSON — " + e.getMessage(); }
+
+            String codeErr = codeToolProblem(toolId); if (codeErr != null) return codeErr;
 
             ObjectNode payload = objectMapper.createObjectNode();
             payload.set("test_inputs", testInputs);
@@ -535,13 +598,23 @@ public class VoiceBotToolsService {
     }
 
     @Tool(name = "exotel_tools_server_table_delete",
-          description = "Permanently deletes a data table and all its rows. This action cannot be undone. Always confirm with the user before calling.")
-    public String deleteTable(String tableId) {
+          description = "Permanently deletes a data table and all its rows. This action cannot be undone. "
+              + "Requires confirm=true: without it nothing is deleted and the result is a preview of the table. "
+              + "Always get the user's approval of that preview before calling again with confirm=true.")
+    public String deleteTable(String tableId,
+            @ToolParam(required = false, description = "Must be true to delete. Without it nothing is deleted and the result "
+                + "is a preview of what would be deleted; get the user's approval of that preview first.") Boolean confirm) {
         logger.info("Deleting table: {}", sanitize(tableId));
         try {
             String authErr = requireAuth(); if (authErr != null) return authErr;
             validateId(tableId, "tableId");
             String url = getBaseUrl() + "/tools/api/v1/tenants/" + getTenantId() + "/tables/" + tableId;
+            if (!Boolean.TRUE.equals(confirm)) {
+                return confirmRequired("permanently delete table " + tableId + " and all its rows", url,
+                        Map.of("table_id", tableId),
+                        List.of("The table and every row in it are deleted; there is no undo tool.",
+                                "Every tabular_data tool on this table stops working, and bots naming those tools fail at call start."));
+            }
             ResponseEntity<String> response = restTemplate.exchange(url, HttpMethod.DELETE,
                     new HttpEntity<>(jsonHeaders()), String.class);
             String body = response.getBody();
@@ -658,8 +731,12 @@ public class VoiceBotToolsService {
     }
 
     @Tool(name = "exotel_tools_server_table_row_delete",
-          description = "Deletes a single row from a table by its row ID. This action cannot be undone.")
-    public String deleteTableRow(String tableId, String rowId) {
+          description = "Deletes a single row from a table by its row ID. This action cannot be undone. "
+              + "Requires confirm=true: without it nothing is deleted and the result is a preview of the row. "
+              + "Get the user's approval of that preview before calling again with confirm=true.")
+    public String deleteTableRow(String tableId, String rowId,
+            @ToolParam(required = false, description = "Must be true to delete. Without it nothing is deleted and the result "
+                + "is a preview of what would be deleted; get the user's approval of that preview first.") Boolean confirm) {
         logger.info("Deleting row {} from table {}", sanitize(rowId), sanitize(tableId));
         try {
             String authErr = requireAuth(); if (authErr != null) return authErr;
@@ -667,6 +744,12 @@ public class VoiceBotToolsService {
             validateId(rowId, "rowId");
             String url = getBaseUrl() + "/tools/api/v1/tenants/" + getTenantId()
                     + "/tables/" + tableId + "/rows/" + rowId;
+            if (!Boolean.TRUE.equals(confirm)) {
+                return confirmRequired("delete row " + rowId + " from table " + tableId, url,
+                        Map.of("table_id", tableId, "row_id", rowId),
+                        List.of("The row is deleted; there is no undo tool.",
+                                "Bots whose tabular_data tools read this table no longer find it."));
+            }
             ResponseEntity<String> response = restTemplate.exchange(url, HttpMethod.DELETE,
                     new HttpEntity<>(jsonHeaders()), String.class);
             String body = response.getBody();
@@ -729,14 +812,24 @@ public class VoiceBotToolsService {
     }
 
     @Tool(name = "exotel_tools_server_corpus_delete",
-          description = "Permanently deletes a knowledge corpus and all its documents. This action cannot be undone. Always confirm with the user before calling.")
-    public String deleteCorpus(String corpusId) {
+          description = "Permanently deletes a knowledge corpus and all its documents. This action cannot be undone. "
+              + "Requires confirm=true: without it nothing is deleted and the result is a preview of the corpus. "
+              + "Always get the user's approval of that preview before calling again with confirm=true.")
+    public String deleteCorpus(String corpusId,
+            @ToolParam(required = false, description = "Must be true to delete. Without it nothing is deleted and the result "
+                + "is a preview of what would be deleted; get the user's approval of that preview first.") Boolean confirm) {
         logger.info("Deleting corpus: {}", sanitize(corpusId));
         try {
             String authErr = requireAuth(); if (authErr != null) return authErr;
             validateId(corpusId, "corpusId");
             String url = getBaseUrl() + "/tools/api/v1/tenants/" + getTenantId()
                     + "/knowledge-corpora/" + corpusId;
+            if (!Boolean.TRUE.equals(confirm)) {
+                return confirmRequired("permanently delete knowledge corpus " + corpusId + " and all its documents", url,
+                        Map.of("corpus_id", corpusId),
+                        List.of("The corpus and all its documents are deleted; there is no undo tool.",
+                                "Every knowledge_base tool on this corpus stops working. There is no in-use check."));
+            }
             ResponseEntity<String> response = restTemplate.exchange(url, HttpMethod.DELETE,
                     new HttpEntity<>(jsonHeaders()), String.class);
             String body = response.getBody();
@@ -878,6 +971,50 @@ public class VoiceBotToolsService {
         } catch (HttpServerErrorException e) { return serverError("exotel_tools_server_corpus_documents_update", e);
         } catch (IllegalArgumentException e) { return "Error: " + e.getMessage();
         } catch (Exception e) { return "Error updating corpus documents: " + e.getMessage(); }
+    }
+
+    /**
+     * The CONFIRM_REQUIRED result for a delete called without confirm=true: reads the resource (GET on the same URL)
+     * so the user sees what would go. Nothing is deleted. A failed read (e.g. 404) is returned as that error.
+     */
+    private String confirmRequired(String action, String url, Map<String, Object> ids, List<String> effects) throws Exception {
+        ResponseEntity<String> current = restTemplate.exchange(url, HttpMethod.GET, new HttpEntity<>(jsonHeaders()), String.class);
+        return confirmRequiredJson(action, ids, current.getBody(), effects);
+    }
+
+    /** Shared by the delete tools (here and exotel_voicebot_delete): same shape as the other confirm gates. */
+    static String confirmRequiredJson(String action, Map<String, Object> ids, String currentBody, List<String> effects) {
+        Map<String, Object> preview = new LinkedHashMap<>(ids);
+        Object current = null;
+        if (currentBody != null && !currentBody.isBlank()) {
+            try {
+                JsonNode tree = objectMapper.readTree(currentBody);
+                if (currentBody.length() > PREVIEW_MAX_CHARS) tree = topLevelScalars(tree); // keep the preview readable
+                current = tree;
+            } catch (Exception notJson) {
+                current = currentBody.length() > PREVIEW_MAX_CHARS ? currentBody.substring(0, PREVIEW_MAX_CHARS) : currentBody;
+            }
+        }
+        preview.put("current", current);
+        preview.put("effects", effects);
+        try {
+            return objectMapper.writerWithDefaultPrettyPrinter().writeValueAsString(
+                    VoiceBotBuilderTools.confirmGate(false, action, preview));
+        } catch (Exception e) {
+            return "Error: confirm=true is required to " + action + ". Nothing was changed.";
+        }
+    }
+
+    static final int PREVIEW_MAX_CHARS = 20_000;
+
+    /** A large object reduced to its top-level ids, names and other plain values (nested parts left out). */
+    private static JsonNode topLevelScalars(JsonNode tree) {
+        JsonNode node = tree.isObject() && tree.has("data") && tree.get("data").isObject() ? tree.get("data") : tree;
+        if (!node.isObject()) return objectMapper.getNodeFactory().textNode("(too large to preview)");
+        ObjectNode out = objectMapper.createObjectNode();
+        node.fields().forEachRemaining(e -> { if (e.getValue().isValueNode()) out.set(e.getKey(), e.getValue()); });
+        out.put("preview_note", "Large object: nested fields left out of this preview.");
+        return out;
     }
 
     private List<String> parseDeleteIds(String deleteDocumentIds) {

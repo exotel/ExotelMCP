@@ -253,6 +253,8 @@ public class VoiceBotBuilderTools {
             if (invalid != null) return invalid;
             Map<String, Object> wiring = mcpWiringProblem(cfg);
             if (wiring != null) return wiring;
+            Map<String, Object> unsafeUrls = unsafeUrlProblem(OutboundUrlGuard.configUrlProblems(cfg));
+            if (unsafeUrls != null) return unsafeUrls;
             Map<String, Object> agentTools = agentToolsProblem(cfg);
             if (agentTools != null) return agentTools;
             List<String> warnings = new ArrayList<>(tagWarnings(cfg));
@@ -354,6 +356,8 @@ public class VoiceBotBuilderTools {
             if (invalid != null) return invalid;
             Map<String, Object> wiring = mcpWiringProblem(data);
             if (wiring != null) return wiring;
+            Map<String, Object> unsafeUrls = unsafeUrlProblem(OutboundUrlGuard.configUrlProblems(data));
+            if (unsafeUrls != null) return unsafeUrls;
             Map<String, Object> agentTools = agentToolsProblem(data);
             if (agentTools != null) return agentTools;
 
@@ -524,6 +528,8 @@ public class VoiceBotBuilderTools {
             if (invalid != null) return invalid;
             Map<String, Object> wiring = mcpWiringProblem(assistant);
             if (wiring != null) return wiring;
+            Map<String, Object> unsafeUrls = unsafeUrlProblem(OutboundUrlGuard.configUrlProblems(assistant));
+            if (unsafeUrls != null) return unsafeUrls;
             Map<String, Object> agentTools = agentToolsProblem(assistant);
             if (agentTools != null) return agentTools;
             List<String> warnings = new ArrayList<>(tagWarnings(assistant));
@@ -1788,6 +1794,17 @@ public class VoiceBotBuilderTools {
 
     private static Set<String> orderedSet(String... values) {
         return Collections.unmodifiableSet(new LinkedHashSet<>(Arrays.asList(values)));
+    }
+
+    /** An UNSAFE_URL error listing every rejected URL, or null when there is none. */
+    static Map<String, Object> unsafeUrlProblem(List<String> problems) {
+        if (problems.isEmpty()) return null;
+        Map<String, Object> e = error("UNSAFE_URL", "These URLs are not accepted: " + problems + ".",
+                "Use a public https:// URL with a host name (webhooks may also use http://). Private, loopback, "
+              + "link-local and cloud metadata addresses, localhost, internal names and user:password@ are refused.",
+                null, null);
+        e.put("unsafe_urls", problems);
+        return e;
     }
 
     // ============================ MCP WIRING GUARD ============================

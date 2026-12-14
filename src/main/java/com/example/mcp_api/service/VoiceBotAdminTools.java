@@ -1,5 +1,6 @@
 package com.example.mcp_api.service;
 
+import com.example.mcp_api.util.LogRedact;
 import com.example.mcp_api.auth.ExotelHostGuard;
 import com.example.mcp_api.auth.AuthContext;
 import com.example.mcp_api.auth.AuthCredentials;
@@ -53,15 +54,6 @@ public class VoiceBotAdminTools {
     @Value("${exotel.voicebot.base.url:https://voicebot.in.exotel.com/voicebot/api/v2}")
     private String defaultBaseUrl;
 
-    @Value("${exotel.voicebot.api.key:}")
-    private String defaultApiKey;
-
-    @Value("${exotel.voicebot.api.token:}")
-    private String defaultApiToken;
-
-    @Value("${exotel.voicebot.account.id:}")
-    private String defaultAccountId;
-
     @jakarta.annotation.PostConstruct
     void init() {
         try {
@@ -86,8 +78,7 @@ public class VoiceBotAdminTools {
 
     private String getAccountId() {
         AuthCredentials creds = AuthContext.current();
-        String val = creds.getVoicebotAccountId();
-        return val != null ? val : defaultAccountId;
+        return creds.getVoicebotAccountId();
     }
 
     private String getBaseUrl() {
@@ -109,10 +100,6 @@ public class VoiceBotAdminTools {
             headers.set("Authorization", "Basic " + creds.adminBasicToken());
         } else if (creds.hasVoicebotCredentials()) {
             headers.set("Authorization", "Basic " + creds.voicebotBasicToken());
-        } else if (defaultApiKey != null && !defaultApiKey.isBlank()) {
-            String token = Base64.getEncoder().encodeToString(
-                (defaultApiKey + ":" + defaultApiToken).getBytes(StandardCharsets.UTF_8));
-            headers.set("Authorization", "Basic " + token);
         }
         return headers;
     }
@@ -266,12 +253,14 @@ public class VoiceBotAdminTools {
     }
 
     private String errorMsg(String method, HttpClientErrorException e) {
-        logger.error("{} API error: {} - {}", method, e.getStatusCode(), e.getResponseBodyAsString());
+        logger.error("{} API error: {} - {}", method, e.getStatusCode(), LogRedact.size(e.getResponseBodyAsString()));
+        logger.debug("{} API error body: {}", method, LogRedact.snippet(e.getResponseBodyAsString()));
         return "Error " + e.getStatusCode().value() + ": " + method + " request failed";
     }
 
     private String serverError(String method, HttpServerErrorException e) {
-        logger.error("{} server error: {} - {}", method, e.getStatusCode(), e.getResponseBodyAsString());
+        logger.error("{} server error: {} - {}", method, e.getStatusCode(), LogRedact.size(e.getResponseBodyAsString()));
+        logger.debug("{} server error body: {}", method, LogRedact.snippet(e.getResponseBodyAsString()));
         return "Error " + e.getStatusCode().value() + ": " + method + " — upstream service unavailable";
     }
 }

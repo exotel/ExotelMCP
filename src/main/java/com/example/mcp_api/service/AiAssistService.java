@@ -1,5 +1,6 @@
 package com.example.mcp_api.service;
 
+import com.example.mcp_api.util.LogRedact;
 import com.example.mcp_api.auth.ExotelHostGuard;
 import com.example.mcp_api.auth.AuthContext;
 import com.example.mcp_api.auth.AuthCredentials;
@@ -1643,11 +1644,12 @@ public class AiAssistService {
         HttpEntity<LinkedMultiValueMap<String, Object>> entity = new HttpEntity<>(body, headers);
 
         try {
-            logger.info("AI Assist PATCH {} (descriptions payload {}B)", url, descriptionJson.length());
+            logger.info("AI Assist PATCH {} (descriptions payload {}B)", LogRedact.url(url), descriptionJson.length());
             ResponseEntity<String> resp = restTemplate.exchange(url, HttpMethod.PATCH, entity, String.class);
             return resp.getBody() != null ? resp.getBody() : "{}";
         } catch (HttpClientErrorException e) {
-            logger.warn("AI Assist upload-jobs client error {} on {}: {}", e.getStatusCode(), url, AiAssistJson.safeBodySnippet(e.getResponseBodyAsString()));
+            logger.warn("AI Assist upload-jobs client error {} on {}: {}", e.getStatusCode(), LogRedact.url(url), LogRedact.size(e.getResponseBodyAsString()));
+            logger.debug("AI Assist upload-jobs error body: {}", LogRedact.snippet(e.getResponseBodyAsString()));
             return AiAssistJson.errorJson("http_" + e.getStatusCode().value(), "AI Assist responded " + e.getStatusCode(),
                     Map.of("body", AiAssistJson.safeBodySnippet(e.getResponseBodyAsString())));
         } catch (HttpServerErrorException e) {
@@ -1868,24 +1870,25 @@ public class AiAssistService {
 
     private String exchangeApi(HttpMethod method, String url, String pathLabel, HttpEntity<?> entity) {
         try {
-            if (method == HttpMethod.GET) logger.debug("AI Assist GET {}", url);
-            else logger.info("AI Assist {} {} (body={}B)", method, url,
+            if (method == HttpMethod.GET) logger.debug("AI Assist GET {}", LogRedact.url(url));
+            else logger.info("AI Assist {} {} (body={}B)", method, LogRedact.url(url),
                     entity.getBody() == null ? 0 : String.valueOf(entity.getBody()).length());
             ResponseEntity<String> resp = restTemplate.exchange(url, method, entity, String.class);
             return resp.getBody() != null ? resp.getBody() : "{}";
         } catch (HttpClientErrorException e) {
-            logger.warn("AI Assist client error {} on {} {}: {}", e.getStatusCode(), method, url,
-                    AiAssistJson.safeBodySnippet(e.getResponseBodyAsString()));
+            logger.warn("AI Assist client error {} on {} {}: {}", e.getStatusCode(), method, LogRedact.url(url),
+                    LogRedact.size(e.getResponseBodyAsString()));
+            logger.debug("AI Assist client error body: {}", LogRedact.snippet(e.getResponseBodyAsString()));
             return AiAssistJson.errorJson("http_" + e.getStatusCode().value(),
                     "AI Assist responded " + e.getStatusCode() + " for " + pathLabel,
                     Map.of("body", AiAssistJson.safeBodySnippet(e.getResponseBodyAsString())));
         } catch (HttpServerErrorException e) {
-            logger.warn("AI Assist server error {} on {} {}", e.getStatusCode(), method, url);
+            logger.warn("AI Assist server error {} on {} {}", e.getStatusCode(), method, LogRedact.url(url));
             return AiAssistJson.errorJson("http_" + e.getStatusCode().value(),
                     "AI Assist responded " + e.getStatusCode() + " for " + pathLabel,
                     Map.of("body", AiAssistJson.safeBodySnippet(e.getResponseBodyAsString())));
         } catch (Exception e) {
-            logger.error("AI Assist {} call failed for {}", method, url, e);
+            logger.error("AI Assist {} call failed for {}", method, LogRedact.url(url), e);
             return AiAssistJson.errorJson("network_error", e.getClass().getSimpleName() + ": " + e.getMessage());
         }
     }
@@ -1934,7 +1937,9 @@ public class AiAssistService {
                             effectiveAccountSid(creds));
                     headers.set(HttpHeaders.AUTHORIZATION, "Bearer " + bearer);
                 } catch (Exception e) {
-                    logger.warn("AI Assist token exchange failed: {}", e.getMessage());
+                    // The message can quote the auth server's body (tokens); log the status or type only
+                    logger.warn("AI Assist token exchange failed: {}", e instanceof org.springframework.web.client.HttpStatusCodeException h
+                            ? "HTTP " + h.getStatusCode().value() : e.getClass().getSimpleName());
                     return AiAssistJson.errorJson("token_exchange_error", e.getMessage());
                 }
             }

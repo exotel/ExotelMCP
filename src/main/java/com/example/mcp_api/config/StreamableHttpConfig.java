@@ -35,7 +35,8 @@ public class StreamableHttpConfig {
     @Autowired
     private com.example.mcp_api.service.ExotelService exotelService;
 
-    @Autowired
+    /** Only a bean when exotel.audio.player.enabled=true; absent otherwise. */
+    @Autowired(required = false)
     private com.example.mcp_api.service.QuickAudioService quickAudioService;
 
     @Autowired
@@ -75,6 +76,15 @@ public class StreamableHttpConfig {
     @Autowired
     private com.example.mcp_api.docs.McpDocsRegistry docsRegistry;
 
+    /** Duplicate protection for billed tools; built here when the config is created without Spring (unit tests). */
+    @Autowired(required = false)
+    private com.example.mcp_api.service.BilledToolGuard billedToolGuard;
+
+    private synchronized com.example.mcp_api.service.BilledToolGuard billedToolGuard() {
+        if (billedToolGuard == null) billedToolGuard = new com.example.mcp_api.service.BilledToolGuard();
+        return billedToolGuard;
+    }
+
     @Autowired
     private ObjectMapper objectMapper;
 
@@ -85,6 +95,10 @@ public class StreamableHttpConfig {
 
     @org.springframework.beans.factory.annotation.Value("${exotel.tools.server.base.url:https://tools-server-prod.mum1.exotel.com}")
     private String toolsServerBaseUrl = "https://tools-server-prod.mum1.exotel.com";
+
+    // The demo web audio player (/audio/*, exotel_audio_* tools, open_audio_player prompt) is off unless set true.
+    @org.springframework.beans.factory.annotation.Value("${exotel.audio.player.enabled:false}")
+    private boolean audioPlayerEnabled = false;
 
     private static boolean blank(String value) {
         return value == null || value.isBlank();
@@ -168,6 +182,7 @@ public class StreamableHttpConfig {
      * True when the operator switched this tool's product off by leaving its base URL empty:
      * VOICEBOT_BASE_URL takes every exotel_voicebot_* tool and TOOLS_SERVER_BASE_URL every exotel_tools_server_*
      * tool. The read-only guide is never switched off.
+     * The exotel_audio_* tools are off unless exotel.audio.player.enabled=true.
      */
     boolean isSwitchedOff(String toolName) {
         if (toolName != null && replacedForThisCaller(toolName)) return true;
@@ -208,6 +223,7 @@ public class StreamableHttpConfig {
 
     private boolean isSwitchedOffByBaseUrl(String toolName) {
         if (toolName == null || "exotel_voicebot_guide".equals(toolName)) return false;
+        if (toolName.startsWith("exotel_audio_")) return !audioPlayerEnabled;
         if (toolName.startsWith("exotel_tools_server_")) return blank(toolsServerBaseUrl);
         if (!toolName.startsWith("exotel_voicebot_")) return false;
         return blank(voicebotBaseUrl);
@@ -225,6 +241,9 @@ public class StreamableHttpConfig {
                 this::handleMcpPost)
             .andRoute(RequestPredicates.GET("/mcp"), 
                 this::handleMcpGet)
+            .andRoute(RequestPredicates.path(com.example.mcp_api.auth.AuthFilter.HEALTH_PATH)
+                .and(RequestPredicates.methods(org.springframework.http.HttpMethod.GET, org.springframework.http.HttpMethod.HEAD)),
+                request -> ServerResponse.ok().contentType(MediaType.TEXT_PLAIN).body("ok"))
             .andRoute(RequestPredicates.path("/.well-known/**"),
                 request -> ServerResponse.status(404).body(Map.of("error", "not_found")))
             .andRoute(RequestPredicates.all(),
@@ -428,8 +447,14 @@ public class StreamableHttpConfig {
                     java.util.Set<String> renamed = namesVoicebotTools(toolAnnotation.name()) ? replaced : java.util.Set.of();
                     Map<String, Object> toolInfo = new HashMap<>();
                     toolInfo.put("name", toolAnnotation.name());
-                    toolInfo.put("description", withThisCallersToolNames(
-                            withGuidePointer(toolAnnotation.name(), toolAnnotation.description()), renamed));
+                    String description = withThisCallersToolNames(
+                            withGuidePointer(toolAnnotation.name(), toolAnnotation.description()), renamed);
+                    boolean billed = com.example.mcp_api.service.BilledToolGuard.isBilled(toolAnnotation.name());
+                    if (billed) description += billedToolGuard().describe();
+                    if (com.example.mcp_api.service.UntrustedContent.appliesTo(toolAnnotation.name())) {
+                        description += com.example.mcp_api.service.UntrustedContent.describe();
+                    }
+                    toolInfo.put("description", description);
                     
                     // Generate input schema based on method parameters
                     Map<String, Object> inputSchema = new HashMap<>();
@@ -477,6 +502,11 @@ public class StreamableHttpConfig {
                         }
                     }
                     
+                    if (billed) {
+                        // Handled by the dispatcher (BilledToolGuard), never passed to the tool method.
+                        properties.put(com.example.mcp_api.service.BilledToolGuard.KEY_PARAM, Map.of("type", "string",
+                                "description", billedToolGuard().keyParamDescription()));
+                    }
                     inputSchema.put("properties", properties);
                     inputSchema.put("required", required);
                     toolInfo.put("inputSchema", inputSchema);
@@ -530,7 +560,8 @@ public class StreamableHttpConfig {
             // Switch-off applies to this server's own tools. An endpoint tool is offered or not by its source:
             // RemoteVoicebotTools takes the voicebot endpoint off with VOICEBOT_BASE_URL and the Tools Server
             // endpoint with TOOLS_SERVER_BASE_URL, whatever prefix its tools carry.
-            if (isBuiltIn(toolName) && isSwitchedOff(toolName)) {
+            // The audio tools' services are not beans while the player is off, so they are not counted as built in.
+            if ((isBuiltIn(toolName) || toolName.startsWith("exotel_audio_")) && isSwitchedOff(toolName)) {
                 String replacement = replacedForThisCaller(toolName) ? replacementName(toolName) : null;
                 Map<String, Object> off = Map.of("type", "text", "text", replacement != null
                         ? toolName + " is not offered on this account. Call " + replacement + " instead; its input schema lists the parameters."
@@ -538,6 +569,20 @@ public class StreamableHttpConfig {
                 return Map.of("jsonrpc", "2.0", "id", id, "result", Map.of("content", List.of(off), "isError", true));
             }
 
+            // Billed tools: refuse an accidental duplicate, or replay the first result of a repeated idempotency_key.
+            com.example.mcp_api.service.BilledToolGuard.Decision billing = null;
+            if (com.example.mcp_api.service.BilledToolGuard.isBilled(toolName)) {
+                billing = billedToolGuard().begin(toolName, arguments);
+                if (!billing.proceed()) {
+                    List<Map<String, Object>> parts = new ArrayList<>();
+                    parts.add(Map.of("type", "text", "text", billing.response()));
+                    if (billing.note() != null) parts.add(Map.of("type", "text", "text", billing.note()));
+                    return Map.of("jsonrpc", "2.0", "id", id, "result", Map.of("content", parts, "isError", billing.isError()));
+                }
+            }
+
+            boolean invoked = false;
+            try {
             for (Object service : toolServices()) {
                 Method[] methods = service.getClass().getDeclaredMethods();
                 for (Method method : methods) {
@@ -602,6 +647,7 @@ public class StreamableHttpConfig {
                         }
                         
                         // Invoke the method
+                        invoked = true;
                         toolResult = method.invoke(service, methodArgs);
                         if ("exotel_voicebot_guide".equals(toolName) && toolResult instanceof String page) {
                             toolResult = guideForThisCaller(page);
@@ -611,6 +657,17 @@ public class StreamableHttpConfig {
                 }
                 if (toolResult != null) break; // Exit if tool was found and executed
             }
+            } catch (Throwable e) {
+                // The tool may have sent before it threw: keep the fingerprint, never replay this on the same key.
+                // Failing while converting arguments (before the tool ran) sent nothing.
+                if (billing != null) billing.complete(invoked ? "Tool execution failed: " + e.getMessage()
+                        : "Invalid argument: " + e.getMessage(), invoked);
+                throw e;
+            }
+            // A result that sent nothing (validation, Missing credentials, an Exotel 4xx) is forgotten so a corrected
+            // retry runs; a success is stored for its key; a maybe-sent failure blocks its key (BilledToolGuard.classify).
+            if (billing != null) billing.complete(toolResult == null ? null : toolResult.toString());
+            toolResult = com.example.mcp_api.service.UntrustedContent.mark(toolName, toolResult);
             
             if (toolResult == null && federated()) {
                 Map<String, Object> remoteResult = remoteVoicebotTools.callTool(toolName, arguments);
@@ -780,12 +837,14 @@ public class StreamableHttpConfig {
         // ========== QUICK AUDIO PROMPTS ==========
         
         // 12. Open Audio Player Prompt
+        if (audioPlayerEnabled) {
         prompts.add(createPrompt(
             "open_audio_player",
             "Open Audio Player",
             "🎛️ Open the web-based audio player interface for manual audio control",
             List.of()
         ));
+        }
         
         // 14. Communication Workflow Prompt
         prompts.add(createPrompt(
@@ -1160,6 +1219,7 @@ public class StreamableHttpConfig {
             // ========== QUICK AUDIO PROMPTS ==========
             
             case "open_audio_player":
+                if (!audioPlayerEnabled) return null;
                 return createPromptResponse(
                     "open_audio_player",
                     "🎛️ Open the web-based audio player interface for manual audio control",

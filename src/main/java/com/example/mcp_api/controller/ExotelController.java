@@ -6,6 +6,7 @@ import org.springframework.web.bind.annotation.*;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import com.example.mcp_api.service.ExotelService;
+import com.example.mcp_api.util.LogRedact;
 import com.example.mcp_api.dto.BulkSMSRequest;
 import com.example.mcp_api.dto.BulkDynamicSMS;
 
@@ -31,7 +32,7 @@ public class ExotelController {
             @RequestParam String dltEntityId,
             HttpServletRequest request) {
         
-        logger.info("Sending SMS to: {}", toNumber);
+        logger.info("Sending SMS to: {}", LogRedact.number(toNumber));
         try {
             String response = exotelService.sendSmsToUserEndpoint(toNumber, message, dltTemplateId, dltEntityId);
             return ResponseEntity.ok(response);
@@ -46,7 +47,7 @@ public class ExotelController {
             @RequestParam String toNumber,
             HttpServletRequest request) {
         
-        logger.info("Sending voice call to: {}", toNumber);
+        logger.info("Sending voice call to: {}", LogRedact.number(toNumber));
         try {
             String response = exotelService.sendVoiceCallToUserEndpoint(toNumber);
             return ResponseEntity.ok(response);
@@ -62,7 +63,7 @@ public class ExotelController {
             @RequestParam String toNumber,
             HttpServletRequest request) {
         
-        logger.info("Connecting call from: {} to: {}", fromNumber, toNumber);
+        logger.info("Connecting call from: {} to: {}", LogRedact.number(fromNumber), LogRedact.number(toNumber));
         try {
             String response = exotelService.outgoingCallToConnectNumber(fromNumber, toNumber);
             return ResponseEntity.ok(response);
@@ -77,7 +78,7 @@ public class ExotelController {
             @RequestParam String toNumber,
             HttpServletRequest request) {
         
-        logger.info("Fetching SMS callbacks for: {}", toNumber);
+        logger.info("Fetching SMS callbacks for: {}", LogRedact.number(toNumber));
         try {
             Map<String, Object> response = exotelService.getSmsCallbacks(toNumber);
             return ResponseEntity.ok(response);
@@ -92,7 +93,7 @@ public class ExotelController {
             @RequestParam String toNumber,
             HttpServletRequest request) {
         
-        logger.info("Fetching voice callbacks for: {}", toNumber);
+        logger.info("Fetching voice callbacks for: {}", LogRedact.number(toNumber));
         try {
             Map<String, Object> response = exotelService.getVoiceCallCallbacks(toNumber);
             return ResponseEntity.ok(response);
@@ -137,7 +138,7 @@ public class ExotelController {
             @RequestBody BulkSMSRequest payload,
             HttpServletRequest request) {
         
-        logger.info("Sending bulk SMS to: {}", payload.toNumber());
+        logger.info("Sending bulk SMS to {} numbers", payload.toNumber() == null ? 0 : payload.toNumber().size());
         try {
             String response = exotelService.sendMessageToBulkNumbers(payload.toNumber(), payload.message());
             return ResponseEntity.ok(response);
@@ -165,7 +166,7 @@ public class ExotelController {
     
     @GetMapping("/get-call-flow-callbacks")
     public ResponseEntity<?> getCallFlowCallbacks(@RequestParam String fromNumber) {
-        logger.info("Fetching call flow callbacks for: {}", fromNumber);
+        logger.info("Fetching call flow callbacks for: {}", LogRedact.number(fromNumber));
         try {
             Map<String, Object> result = exotelService.getCallFlowCallbacks(fromNumber);
             return ResponseEntity.ok(result);

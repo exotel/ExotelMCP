@@ -469,7 +469,7 @@ class LegsServiceTest {
 
     @Test
     void phoneNumbersAreMaskedInLogs() {
-        assertEquals("****3210", LegsService.mask("+919876543210"));
+        assertEquals("****3210", com.example.mcp_api.util.LogRedact.number("+919876543210"));
     }
 
     // ---------------------------------------------------------------- event endpoint: always the caller's own

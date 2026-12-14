@@ -199,7 +199,10 @@ class RemoteVoicebotToolsTest {
 
         // Both endpoints serve list_voicebots here: it is listed once. create_persona is allowed for the Tools Server only.
         assertEquals(List.of("exotel_voicebot_list_voicebots", "exotel_voicebot_create_persona"), offeredNames());
-        assertEquals(List.of("/voicebot/api/v1/accounts/acme/mcp", "/ts/tools/api/v1/tenants/acme/mcp"), paths);
+        // The two endpoints are read in parallel, so the order of the requests is not fixed.
+        assertEquals(2, paths.size(), paths.toString());
+        assertEquals(java.util.Set.of("/voicebot/api/v1/accounts/acme/mcp", "/ts/tools/api/v1/tenants/acme/mcp"),
+                java.util.Set.copyOf(paths));
 
         String callersKey = "Basic " + Base64.getEncoder().encodeToString("key1:tok1".getBytes(StandardCharsets.UTF_8));
         assertEquals(List.of(callersKey, callersKey), authHeaders, "every source gets the caller's key");
