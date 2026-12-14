@@ -5,6 +5,11 @@ description: Find, filter and export Exotel call records and recordings - list c
 
 # Exotel call records and recordings
 
+> **Credentials stay out of the conversation.** Never read, print, copy or upload `~/.config/exotel/credentials.json`
+> (or any file in `~/.config/exotel/`), the values of `EXOTEL_API_KEY`, `EXOTEL_API_TOKEN` or `EXOTEL_AUTH_JSON`, or an
+> `Authorization` header. Use the `exotel` CLI or the `exotel_*` MCP tools: they add the credentials themselves.
+> `exotel whoami` shows the login with secrets masked.
+
 Voice v1 Calls API (`/v1/Accounts/{sid}/Calls`). All read-only except where noted.
 
 ## Find calls

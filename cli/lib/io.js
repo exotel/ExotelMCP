@@ -32,6 +32,11 @@ function info(msg) {
   if (!state.json) process.stderr.write(msg + '\n');
 }
 
+/** stderr even with --json: things the user must see to make a command work (stdout stays machine-readable). */
+function warn(msg) {
+  process.stderr.write(msg + '\n');
+}
+
 const interactive = () => !!(process.stdin.isTTY && process.stderr.isTTY);
 
 function ask(question, { secret = false, def } = {}) {
@@ -79,4 +84,4 @@ async function readSecret({ envKey, stdinFlag, flags, prompt }) {
   return ask(prompt, { secret: true });
 }
 
-module.exports = { EXIT, CliError, setJson, isJson, out, info, interactive, ask, confirm, readSecret };
+module.exports = { EXIT, CliError, setJson, isJson, out, info, warn, interactive, ask, confirm, readSecret };

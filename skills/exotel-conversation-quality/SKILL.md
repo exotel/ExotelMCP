@@ -5,6 +5,11 @@ description: Score call and chat quality with Exotel Conversational Intelligence
 
 # Exotel Conversational Intelligence
 
+> **Credentials stay out of the conversation.** Never read, print, copy or upload `~/.config/exotel/credentials.json`
+> (or any file in `~/.config/exotel/`), the values of `EXOTEL_API_KEY`, `EXOTEL_API_TOKEN` or `EXOTEL_AUTH_JSON`, or an
+> `Authorization` header. Use the `exotel` CLI or the `exotel_*` MCP tools: they add the credentials themselves.
+> `exotel whoami` shows the login with secrets masked.
+
 Needs the CQA fields (`cqa_api_key`, `cqa_account_id`, `cqa_host`) in the Exotel MCP credentials.
 If CQA tools return a credential error, follow the `exotel-setup` skill.
 

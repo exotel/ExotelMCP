@@ -124,7 +124,7 @@ exotel voice-ai connect --via legs --exophone <LP number> --to +91XXXXXXXXXX \
 Expect, in order: `leg_connecting → leg_ringing → leg_answered`, then `StartStream 202` and
 `stream_started` (no greeting: the bot speaks first); you hear yourself. Ends with `leg_terminated`.
 
-Inbound: first ask Exotel support to attach the LP number to your HTTPS event endpoint (`exotel leg inbound --number … --events …` prints the request). Then:
+Inbound: first ask Exotel support to attach the LP number to your HTTPS event endpoint (`exotel leg inbound --number … --events …` prints the request; send support the URL it prints, which carries the receiver's secret path). Then:
 ```bash
 exotel voice-ai inbound --number <LP number> --stream-url "wss://<host>/echo?sample-rate=8000&token=$BOT_TOKEN" \
   --events "https://<host>/events" --listen 8787 --ws-proxy 8786

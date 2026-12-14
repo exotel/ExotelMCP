@@ -5,6 +5,11 @@ description: Find out why an Exotel call, VoiceBot call or SMS failed or behaved
 
 # Exotel call and message debugging
 
+> **Credentials stay out of the conversation.** Never read, print, copy or upload `~/.config/exotel/credentials.json`
+> (or any file in `~/.config/exotel/`), the values of `EXOTEL_API_KEY`, `EXOTEL_API_TOKEN` or `EXOTEL_AUTH_JSON`, or an
+> `Authorization` header. Use the `exotel` CLI or the `exotel_*` MCP tools: they add the credentials themselves.
+> `exotel whoami` shows the login with secrets masked.
+
 Read-only investigation: nothing here costs money. Do not place a new call to "reproduce" unless the
 user asks.
 

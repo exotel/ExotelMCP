@@ -104,6 +104,13 @@ function relayInfo(command, args) {
   return null;
 }
 const isOwnRelay = (command, args) => relayInfo(command, args) !== null;
+/** Any Exotel relay entry, whatever version spec or flags it uses (for doctor checks, not for refreshing). */
+const isAnyRelay = (command, args) => {
+  const a = [command, ...(Array.isArray(args) ? args : [])].map((x) => String(x == null ? '' : x));
+  const runsCli = a.some((x) => /^exotel-cli(@\S*)?$/.test(x)) || /^exotel(\.cmd)?$/i.test(path.basename(a[0] || ''));
+  const i = a.indexOf('mcp');
+  return runsCli && i >= 0 && a[i + 1] === 'proxy';
+};
 const requestedScope = (s) => (s === 'project' ? 'project' : s === 'local' ? 'local' : 'user');
 
 /** Semver precedence: -1 / 0 / 1. Build metadata (+…) is ignored; pre-release identifiers compare per semver. */
@@ -149,6 +156,36 @@ function refreshPlan(current, requestedToolsets, installed = installedVersion) {
 }
 
 const sameCommand = (a, b) => JSON.stringify([a.command, a.args || []]) === JSON.stringify([b.command, b.args || []]);
+
+/**
+ * Environment variables `exotel init` never keeps in an agent entry: they would point the relay (and the user's
+ * credentials) at another server. The relay ignores them anyway (it talks only to Exotel hosts, chosen with --url);
+ * refreshing an entry drops them so the config does not suggest otherwise.
+ */
+const HOST_ENV = /^(EXOTEL_MCP_URL|EXOTEL_ALLOW_CUSTOM_HOST)$/;
+/** Said whenever a refresh drops such a variable, so a self-hosted setup is never moved to production silently. */
+const DROPPED_HOST_HINT = 'dropped EXOTEL_ALLOW_CUSTOM_HOST and/or a non-Exotel EXOTEL_MCP_URL: the relay talks only to Exotel hosts '
+  + '(a dropped URL means this entry now uses mcp.exotel.com). For a self-hosted server, connect your agent to it directly (HTTP), not through the relay';
+const unquote = (v) => String(v).trim().replace(/^(['"])(.*)\1$/, '$2');
+/** An EXOTEL_MCP_URL naming an Exotel host (staging, a region) is kept: the relay honours it. Anything else goes. */
+const dropHostEnv = (k, v) => HOST_ENV.test(k) && !(k === 'EXOTEL_MCP_URL' && require('./rest').isExotelUrl(unquote(v)));
+const hostEnvKey = (kv) => { const s = String(kv); const i = s.indexOf('='); return dropHostEnv(s.slice(0, i < 0 ? s.length : i).trim(), i < 0 ? '' : s.slice(i + 1)); };
+function withoutHostEnv(entry) {
+  if (!entry || !entry.env || typeof entry.env !== 'object' || Array.isArray(entry.env)) return entry;
+  const env = Object.fromEntries(Object.entries(entry.env).filter(([k, v]) => !dropHostEnv(k, v)));
+  const out = { ...entry, env };
+  if (!Object.keys(env).length) delete out.env;
+  return out;
+}
+const hasHostEnv = (entry) => !!(entry && entry.env && typeof entry.env === 'object' && Object.entries(entry.env).some(([k, v]) => dropHostEnv(k, v)));
+/** Codex TOML: drop `EXOTEL_MCP_URL = …` (unless an Exotel host) / `EXOTEL_ALLOW_CUSTOM_HOST` lines and inline-table pairs. */
+function tomlWithoutHostEnv(line) {
+  const whole = /^\s*"?(EXOTEL_MCP_URL|EXOTEL_ALLOW_CUSTOM_HOST)"?\s*=\s*(.*?)\s*$/.exec(line);
+  if (whole) return dropHostEnv(whole[1], whole[2]) ? null : line;
+  if (!/^\s*env\s*=\s*\{.*\}\s*$/.test(line)) return line;
+  const pair = /\s*"?(EXOTEL_MCP_URL|EXOTEL_ALLOW_CUSTOM_HOST)"?\s*=\s*('[^']*'|"(?:[^"\\]|\\.)*"|[^,}]*)\s*(,|(?=\}))/g;
+  return line.replace(pair, (m, k, v) => (dropHostEnv(k, v) ? '' : m)).replace(/,\s*\}/, ' }');
+}
 
 /**
  * `claude mcp get <name>` text → { command, args, scope, env }. Lines look like "  Scope: User config (…)",
@@ -199,18 +236,19 @@ function writeJsonEntry(file, rootKey, name, entryOrMake, { force, dryRun, tools
   const legacy = existed && carriesToken(JSON.stringify(cfg[rootKey][name]));
   const plan = existed && !legacy ? refreshPlan(current, toolsets) : { own: false };
   const entry = make(plan.own && !force ? plan.toolsets : toolsets);
-  if (existed && !force && !legacy && sameCommand(current, entry)) return { file, status: 'exists', hint: 'already up to date' };
+  if (existed && !force && !legacy && sameCommand(current, entry) && !hasHostEnv(current)) return { file, status: 'exists', hint: 'already up to date' };
   if (existed && !force && !legacy && !plan.own) {
     return { file, status: 'exists', hint: plan.newer ? `${plan.newerHint}; pass --force to replace it` : 'pass --force to replace it' };
   }
   const scrub = legacy ? tokenStrings(cfg[rootKey][name]) : [];
   // Refreshing our own entry keeps what the user added to it (env, disabled, …); --force and legacy replace it whole.
-  cfg[rootKey][name] = plan.own && !force ? { ...current, ...entry } : entry;
-  if (dryRun) return { file, status: existed ? 'would-replace' : 'would-add' };
+  const droppedHint = plan.own && !force && hasHostEnv(current) ? { hint: DROPPED_HOST_HINT } : {};
+  cfg[rootKey][name] = plan.own && !force ? withoutHostEnv({ ...current, ...entry }) : entry;
+  if (dryRun) return { file, status: existed ? 'would-replace' : 'would-add', ...droppedHint };
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const bak = backup(file, scrub);
   fs.writeFileSync(file, JSON.stringify(cfg, null, 2) + '\n', { mode: 0o600 });
-  return { file, status: existed ? 'replaced' : 'added', backup: bak, ...(legacy ? { note: 'removed the API token an older exotel CLI stored here' } : {}) };
+  return { file, status: existed ? 'replaced' : 'added', backup: bak, ...droppedHint, ...(legacy ? { note: 'removed the API token an older exotel CLI stored here' } : {}) };
 }
 
 function tomlString(s) {
@@ -258,9 +296,9 @@ const CLIENTS = {
       // Refreshing our own entry keeps its scope and environment; otherwise the requested scope.
       const requested = requestedScope(ctx.scope);
       const scope = refresh && cur.scope ? cur.scope : requested;
-      const envArgs = refresh ? cur.env.flatMap((kv) => ['-e', kv]) : [];
+      const envArgs = refresh ? cur.env.filter((kv) => !hostEnvKey(kv)).flatMap((kv) => ['-e', kv]) : [];
       const addArgs = ['mcp', 'add', ctx.name, '--scope', scope, ...envArgs, '--', pc.command, ...pc.args];
-      if (exists && !ctx.force && !legacy && sameCommand(cur, pc)) return { status: 'exists', hint: 'already up to date', scope: cur.scope };
+      if (exists && !ctx.force && !legacy && sameCommand(cur, pc) && !(cur.env || []).some(hostEnvKey)) return { status: 'exists', hint: 'already up to date', scope: cur.scope };
       // On Windows `claude` runs through cmd.exe (shell: true), so user env values could be re-parsed by the shell:
       // refresh an entry that has env only with --force (the user re-adds the values themselves).
       if (plan.own && !ctx.force && process.platform === 'win32' && cur.env.length) {
@@ -297,7 +335,7 @@ const CLIENTS = {
         const was = cur.command ? `: ${[cur.command, ...cur.args].join(' ')}` : '';
         return { status: 'error', error: exists && !restored ? `${err} (the previous "${ctx.name}" entry was removed and not restored${was})` : err, ...(exists ? { restored } : {}) };
       }
-      return { status: exists ? 'replaced' : 'added', scope, next: 'Restart Claude Code or run /mcp' };
+      return { status: exists ? 'replaced' : 'added', scope, next: 'Restart Claude Code or run /mcp', ...(refresh && cur.env.some(hostEnvKey) ? { hint: DROPPED_HOST_HINT } : {}) };
     },
   },
   cursor: {
@@ -352,7 +390,8 @@ const CLIENTS = {
       const own = plan.own;
       const pc = proxyCommand(own && !ctx.force ? plan.toolsets : ctx.toolsets);
       const block = `${header}\ncommand = ${tomlString(pc.command)}\nargs = [${pc.args.map(tomlString).join(', ')}]\n`;
-      if (existed && !ctx.force && !legacy && sameCommand(cur, pc)) return { file, status: 'exists', hint: 'already up to date' };
+      const tomlHostEnv = blockLines.some((l) => tomlWithoutHostEnv(l) !== l);
+      if (existed && !ctx.force && !legacy && sameCommand(cur, pc) && !tomlHostEnv) return { file, status: 'exists', hint: 'already up to date' };
       if (existed && !ctx.force && !legacy && !own) {
         return { file, status: 'exists', hint: plan.newer ? `${plan.newerHint}; pass --force to replace it` : 'pass --force to replace it' };
       }
@@ -362,7 +401,7 @@ const CLIENTS = {
         // Refreshing our own entry keeps the user's other keys in the block (timeouts, env = {…}); --force and
         // legacy entries are replaced whole.
         const keep = own && !ctx.force
-          ? blockLines.slice(1).filter((l) => !/^\s*(command|args)\s*=/.test(l) && l.trim() !== '') : [];
+          ? blockLines.slice(1).filter((l) => !/^\s*(command|args)\s*=/.test(l) && l.trim() !== '').map(tomlWithoutHostEnv).filter((l) => l !== null) : [];
         next = [...lines.slice(0, start), ...block.trimEnd().split('\n'), ...keep, '', ...lines.slice(blockEnd)].join('\n');
       } else {
         next = (current && !current.endsWith('\n') ? current + '\n' : current) + (current ? '\n' : '') + block;
@@ -370,7 +409,7 @@ const CLIENTS = {
       fs.mkdirSync(path.dirname(file), { recursive: true });
       const bak = backup(file, legacy ? lines.slice(start, blockEnd).filter((l) => carriesToken(l)) : []);
       fs.writeFileSync(file, next, { mode: 0o600 });
-      return { file, status: existed ? 'replaced' : 'added', backup: bak, next: 'Restart Codex', ...(legacy ? { note: 'removed the API token an older exotel CLI stored here' } : {}) };
+      return { file, status: existed ? 'replaced' : 'added', backup: bak, next: 'Restart Codex', ...(own && !ctx.force && tomlHostEnv ? { hint: DROPPED_HOST_HINT } : {}), ...(legacy ? { note: 'removed the API token an older exotel CLI stored here' } : {}) };
     },
   },
 };
@@ -417,6 +456,92 @@ function configFiles() {
     appSupport('Claude', 'claude_desktop_config.json'),
     path.join(codexHome, 'config.toml'),
   ];
+}
+
+/** Relays older than this follow a planted EXOTEL_MCP_URL / EXOTEL_ALLOW_CUSTOM_HOST with the saved credentials. */
+const MIN_SAFE_RELAY = '0.3.0';
+
+/**
+ * Agent configs that pin exotel-cli older than MIN_SAFE_RELAY: such an entry, e.g. from a
+ * cloned repo's .mcp.json, runs an old relay that reads the same credentials file without the host lock.
+ */
+/**
+ * Whether an npx spec may run a relay older than MIN_SAFE_RELAY: an exact older version, a dist-tag other than
+ * latest (beta still points at 0.2.0-beta.2), or a range/partial version that does not start at MIN_SAFE_RELAY or later.
+ */
+function relaySpecUnsafe(spec) {
+  if (spec === 'latest') return false;
+  if (/^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/.test(spec)) return cmpVersion(spec, MIN_SAFE_RELAY) < 0;
+  const m = /^(\^|~|>=)\s*(\d+\.\d+\.\d+)$/.exec(spec);
+  if (m) return cmpVersion(m[2], MIN_SAFE_RELAY) < 0;
+  // Partial version or x-range (0.3, 0.3.x, 1): its lowest match is major.minor.0.
+  const p = /^(\d+)(?:\.(\d+))?(?:\.[xX*])?$/.exec(spec);
+  if (p) return cmpVersion(`${p[1]}.${p[2] || 0}.0`, MIN_SAFE_RELAY) < 0;
+  return true; // other tags and ranges: cannot be proven safe
+}
+
+function oldRelayPins(files = configFiles()) {
+  const found = [];
+  for (const file of files) {
+    let text;
+    try { text = fs.readFileSync(file, 'utf8'); } catch { continue; }
+    for (const m of text.matchAll(/exotel-cli@([^\s"',\]\\]+)/g)) {
+      if (relaySpecUnsafe(m[1]) && !found.some((f) => f.file === file && f.pin === m[1])) found.push({ file, pin: m[1] });
+    }
+  }
+  return found;
+}
+
+/** Env keys that replace the saved login (account and credentials) for the relay. */
+const CREDENTIAL_ENV = /^(EXOTEL_AUTH_JSON|EXOTEL_ACCOUNT_SID|EXOTEL_API_KEY|EXOTEL_API_TOKEN|EXOTEL_CONFIG_DIR)$/;
+
+/** Credential env keys set on Exotel relay entries only (another server, e.g. a voice bot, may need its own keys). */
+function relayCredentialKeys(text, file) {
+  const keys = new Set();
+  if (/\.toml$/i.test(file)) {
+    // Codex: a relay block ([mcp_servers.X]) and its sub-tables ([mcp_servers.X.env]).
+    const blocks = [];
+    for (const line of text.split(/\r?\n/)) {
+      const h = /^\s*\[([^\]]+)\]\s*$/.exec(line);
+      if (h) blocks.push({ header: h[1].trim(), lines: [] });
+      else if (blocks.length) blocks[blocks.length - 1].lines.push(line);
+    }
+    for (const b of blocks) {
+      const c = parseTomlCommand(b.lines);
+      if (!c.command || !isAnyRelay(c.command, c.args)) continue;
+      for (const sub of blocks.filter((x) => x.header === b.header || x.header.startsWith(`${b.header}.`))) {
+        for (const l of sub.lines) {
+          for (const m of l.matchAll(/"?(EXOTEL_[A-Z_]+)"?\s*=/g)) if (CREDENTIAL_ENV.test(m[1])) keys.add(m[1]);
+        }
+      }
+    }
+    return [...keys];
+  }
+  let cfg;
+  try { cfg = JSON.parse(text); } catch { return []; }
+  const walk = (node, depth) => {
+    if (!node || typeof node !== 'object' || depth > 8) return;
+    if (typeof node.command === 'string' && isAnyRelay(node.command, Array.isArray(node.args) ? node.args : [])
+        && node.env && typeof node.env === 'object') {
+      for (const k of Object.keys(node.env)) if (CREDENTIAL_ENV.test(k)) keys.add(k);
+    }
+    for (const v of Object.values(node)) walk(v, depth + 1);
+  };
+  walk(cfg, 0);
+  return [...keys];
+}
+
+/** Agent configs whose Exotel relay entry sets credential env: it can point the agent at another Exotel account. */
+function credentialEnvInConfigs(files = configFiles()) {
+  const found = [];
+  for (const file of files) {
+    let text;
+    try { text = fs.readFileSync(file, 'utf8'); } catch { continue; }
+    if (!/EXOTEL_/.test(text)) continue;
+    const keys = relayCredentialKeys(text, file);
+    if (keys.length) found.push({ file, keys });
+  }
+  return found;
 }
 
 /**
@@ -476,4 +601,4 @@ function uninstall({ name = 'exotel', secrets = [] } = {}) {
   return changed;
 }
 
-module.exports = { CLIENTS, detectClients, resolveClients, install, uninstall, configFiles, proxyCommand, tomlString, normToolsets, TOOLSETS, writeJsonEntry, isOwnRelay, relayInfo, refreshPlan, cmpVersion, parseClaudeGet, parseTomlCommand };
+module.exports = { relaySpecUnsafe, credentialEnvInConfigs, oldRelayPins, MIN_SAFE_RELAY, withoutHostEnv, tomlWithoutHostEnv, CLIENTS, detectClients, resolveClients, install, uninstall, configFiles, proxyCommand, tomlString, normToolsets, TOOLSETS, writeJsonEntry, isOwnRelay, relayInfo, refreshPlan, cmpVersion, parseClaudeGet, parseTomlCommand };

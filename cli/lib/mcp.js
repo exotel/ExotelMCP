@@ -23,10 +23,11 @@ function parseBody(text, contentType) {
 }
 
 class McpClient {
-  constructor(auth, { url = serverUrl(), timeoutMs = 60000 } = {}) {
+  constructor(auth, { url = serverUrl(), timeoutMs = 60000, allowCustomHost } = {}) {
     this.auth = auth;
     this.url = url;
     this.timeoutMs = timeoutMs;
+    this.allowCustomHost = allowCustomHost; // undefined: the global --allow-custom-host flag decides (see rest.assertExotelHost)
     this.sessionId = null;
     this.nextId = 1;
     this.initialized = false;
@@ -40,7 +41,7 @@ class McpClient {
       'MCP-Protocol-Version': PROTOCOL_VERSION,
     };
     if (this.sessionId) headers['Mcp-Session-Id'] = this.sessionId;
-    require('./rest').assertExotelHost(this.url);
+    require('./rest').assertExotelHost(this.url, { allowCustomHost: this.allowCustomHost });
     let res;
     try {
       res = await fetch(this.url, { method: 'POST', headers, body: JSON.stringify(message), signal: AbortSignal.timeout(this.timeoutMs) });

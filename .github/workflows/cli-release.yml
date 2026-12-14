@@ -49,6 +49,10 @@ jobs:
           - { os: ubuntu-24.04-arm, target: linux-arm64 }
           - { os: windows-latest, target: windows-x64 }
     runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+      id-token: write       # build provenance: Sigstore signing certificate for this workflow run
+      attestations: write   # store the attestation on this repository (gh attestation verify)
     defaults:
       run:
         working-directory: cli
@@ -65,6 +69,22 @@ jobs:
         run: test "cli-v$(node -p "require('./package.json').version")" = "${GITHUB_REF_NAME}"
       - run: npm test
       - run: node scripts/build-binary.js
+      # Signed SLSA build provenance for the release archive and the binary inside it, so users can check a download
+      # with `gh attestation verify <file> --repo exotel/ExotelMCP` (see cli/README.md).
+      - name: Build provenance (Unix)
+        if: runner.os != 'Windows'
+        uses: actions/attest-build-provenance@96278af6caaf10aea03fd8d33a09a777ca52d62f # v3.2.0
+        with:
+          subject-path: |
+            cli/dist/exotel-*.tar.gz
+            cli/dist/exotel
+      - name: Build provenance (Windows)
+        if: runner.os == 'Windows'
+        uses: actions/attest-build-provenance@96278af6caaf10aea03fd8d33a09a777ca52d62f # v3.2.0
+        with:
+          subject-path: |
+            cli/dist/exotel-*.zip
+            cli/dist/exotel.exe
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
           name: exotel-${{ matrix.target }}
@@ -115,7 +135,7 @@ jobs:
           fi
           gh release create "$GITHUB_REF_NAME" artifacts/* --draft --verify-tag \
             --title "Exotel CLI ${GITHUB_REF_NAME#cli-v}" \
-            --notes "Install: \`brew install exotel/tap/exotel\`, \`npm install -g exotel-cli\`, or download the binary for your platform below (no Node.js needed). Checksums: *.sha256."
+            --notes "Install: \`brew install exotel/tap/exotel\`, \`npm install -g exotel-cli\`, or download the binary for your platform below (no Node.js needed). Checksums: *.sha256. Provenance: \`gh attestation verify <file> --repo exotel/ExotelMCP\`."
 
   npm:
     # Protected environment: required reviewers in Settings -> Environments -> npm, deployments limited to cli-v*
